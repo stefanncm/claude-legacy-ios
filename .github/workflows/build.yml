@@ -11,6 +11,16 @@ on:
       - '**.md'
       - 'assets/**'
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'GitHub-hosted Mac to build on'
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel   # Intel pool
+          - macos-latest     # Apple Silicon pool (often capacity-constrained)
+          - macos-15
+          - macos-14
 
 permissions:
   contents: write   # needed to publish the pre-release
@@ -21,7 +31,10 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # The Apple Silicon pool (macos-latest) kept dropping this job after ~15 min
+    # with "not acquired by Runner of type hosted ... capacity constraints".
+    # The Intel pool is separate; a manual run can pick another one above.
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 30
 
     steps:
