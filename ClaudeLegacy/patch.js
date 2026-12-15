@@ -71,6 +71,10 @@
     };
   }
 
+  // Watches for the entry <script> so it can be routed through the transpiler.
+  // Assigned below; disconnected once the app has painted (see checkReady).
+  let observer = null;
+
   // The page is considered loaded once module activity settles and something is painted.
   let readySent = false;
   let readyTimer = null;
@@ -83,6 +87,13 @@
     if (document.readyState === "complete" && painted) {
       readySent = true;
       status({ stage: "ready" });
+      // The entry script has long been intercepted by now. Left running, a
+      // subtree observer on the whole document fires for every DOM change for
+      // the life of the page — including each chunk of a streamed reply.
+      if (observer) {
+        observer.disconnect();
+        observer = null;
+      }
       return;
     }
     // Claude paints well after the last module runs — around 15s in on a fast
@@ -120,7 +131,7 @@
     return;
   }
 
-  const observer = new MutationObserver((mutations) => {
+  observer = new MutationObserver((mutations) => {
     for (const mutation of mutations) {
       for (const node of mutation.addedNodes) {
         if (node.tagName === "SCRIPT" && node.src && node.src.includes('index')) {

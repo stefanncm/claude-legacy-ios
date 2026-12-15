@@ -192,7 +192,7 @@
 - (void)showErrorWithMessage:(NSString *)message
                      details:(NSString *)details
                 retryHandler:(void (^)(void))retryHandler
-             continueHandler:(void (^)(void))continueHandler {
+             continueHandler:(nullable void (^)(void))continueHandler {
     self.retryHandler = retryHandler;
     self.continueHandler = continueHandler;
 
@@ -202,7 +202,7 @@
     _errorDetailsLabel.text = details;
     _errorDetailsLabel.hidden = (details.length == 0);
     _retryButton.hidden = NO;
-    _continueButton.hidden = NO;
+    _continueButton.hidden = (continueHandler == nil);
     _progressView.hidden = YES;
     _stageLabel.hidden = YES;
     _detailLabel.hidden = YES;

@@ -29,6 +29,10 @@ static const NSTimeInterval kSettleAfterModuleFailure = 2.5;
 static const NSTimeInterval kMinimumElapsedBeforeErrorScreen = 30.0;
 /// Hard stop: never keep the overlay up longer than this.
 static const NSTimeInterval kLoadingTimeout = 60.0;
+/// iOS kills the web content process under memory pressure. The first kill is
+/// recovered from by reloading on our own; only a second one within this window
+/// (the page is crashing as fast as it comes back) is shown to the user.
+static const NSTimeInterval kRepeatedTerminationWindow = 120.0;
 
 @interface ViewController () <WKNavigationDelegate, WKScriptMessageHandler>
 
@@ -48,6 +52,7 @@ static const NSTimeInterval kLoadingTimeout = 60.0;
 @property (nonatomic, assign) NSInteger errorCount;
 @property (nonatomic, copy, nullable) NSString *siteBuild;
 @property (nonatomic, assign) BOOL showingFailure;
+@property (nonatomic, strong, nullable) NSDate *lastTerminationAt;
 
 @end
 
@@ -339,6 +344,12 @@ static const NSTimeInterval kLoadingTimeout = 60.0;
 /// Turns the overlay into an error screen. Keeps the overlay up on purpose: a
 /// failed load leaves a blank web view behind, which tells the user nothing.
 - (void)showFailure:(NSString *)message details:(NSString *)details {
+    [self showFailure:message details:details allowContinue:YES];
+}
+
+/// `allowContinue` NO hides "Continue anyway" — for failures where dismissing
+/// the overlay would only reveal a dead, blank web view.
+- (void)showFailure:(NSString *)message details:(NSString *)details allowContinue:(BOOL)allowContinue {
     if (![self isLoadingOverlayVisible]) {
         return;
     }
@@ -351,19 +362,32 @@ static const NSTimeInterval kLoadingTimeout = 60.0;
 
     __weak typeof(self) weakSelf = self;
     [self.loadingOverlay showErrorWithMessage:message details:details retryHandler:^{
-        typeof(self) strongSelf = weakSelf;
-        if (!strongSelf) {
-            return;
-        }
-        [strongSelf.loadingOverlay resetToLoading];
-        [strongSelf.loadingOverlay setStage:@"Connecting to claude.ai" detail:nil];
-        strongSelf.lastErrorMessage = nil;
-        [strongSelf resetLoadingProgress];
-        [strongSelf.webView reload];
-    } continueHandler:^{
+        [weakSelf reloadUnderOverlayWithStage:@"Connecting to claude.ai"];
+    } continueHandler:allowContinue ? ^{
         typeof(self) strongSelf = weakSelf;
         [strongSelf.loadingOverlay dismiss];
-    }];
+    } : nil];
+}
+
+/// Puts the loading overlay up (or back into its loading state) and loads
+/// claude.ai again. After the web content process died the web view may have
+/// no URL left to reload, so fall back to a fresh request.
+- (void)reloadUnderOverlayWithStage:(NSString *)stage {
+    if ([self isLoadingOverlayVisible]) {
+        [self.loadingOverlay resetToLoading];
+    } else {
+        [self showLoadingOverlay];
+    }
+    [self.loadingOverlay setStage:stage detail:nil];
+    self.lastErrorMessage = nil;
+    self.errorCount = 0;
+    [self resetLoadingProgress];
+
+    if (self.webView.URL != nil) {
+        [self.webView reload];
+    } else {
+        [self.webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://claude.ai"]]];
+    }
 }
 
 - (void)showFailureForError:(NSError *)error {
@@ -480,9 +504,30 @@ static const NSTimeInterval kLoadingTimeout = 60.0;
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
     [webView.scrollView.refreshControl endRefreshing];
-    [self showLoadingOverlay];
-    [self showFailure:@"The web process stopped — the device may have run out of memory."
-              details:nil];
+
+    NSDate *now = [NSDate date];
+    BOOL repeated = self.lastTerminationAt != nil &&
+        [now timeIntervalSinceDate:self.lastTerminationAt] < kRepeatedTerminationWindow;
+    self.lastTerminationAt = now;
+    NSLog(@"[webview] content process terminated%@", repeated ? @" again" : @"");
+
+    if (!repeated) {
+        // Usually a one-off jetsam kill: come back on our own instead of
+        // making the user tap through an error screen.
+        [self reloadUnderOverlayWithStage:@"Reloading after iOS freed memory"];
+        return;
+    }
+
+    // Crashing again right after coming back: stop looping and let the user
+    // decide. The web view behind the overlay is dead, so offer only Reload.
+    if ([self isLoadingOverlayVisible]) {
+        [self.loadingOverlay resetToLoading];
+    } else {
+        [self showLoadingOverlay];
+    }
+    [self showFailure:@"The web process stopped again — the device may be running out of memory. Closing other apps can help."
+              details:nil
+        allowContinue:NO];
 }
 
 #pragma mark - WKScriptMessageHandler
@@ -521,7 +566,8 @@ static const NSTimeInterval kLoadingTimeout = 60.0;
     __weak typeof(self) weakSelf = self;
     [self.webView evaluateJavaScript:wrapped completionHandler:^(id res, NSError *err) {
         if (err) {
-            NSLog(@"[evaluateJavaScript]: fail %@", code);
+            // Log the file, not the code: modules can be megabytes of source.
+            NSLog(@"[evaluateJavaScript]: fail %@", file ?: @"module");
         } else {
             NSLog(@"[evaluateJavaScript]: success"); // always return a serializable value
         }

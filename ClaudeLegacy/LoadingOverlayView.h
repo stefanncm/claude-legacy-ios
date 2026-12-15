@@ -23,10 +23,12 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// Replaces the progress UI with an error, the raw failure text and two actions.
 /// `details` is meant for console-style output (JS exceptions, network errors).
+/// Pass a nil `continueHandler` to hide "Continue anyway" when there is nothing
+/// usable behind the overlay (e.g. after the web content process was killed).
 - (void)showErrorWithMessage:(NSString *)message
                      details:(nullable NSString *)details
                 retryHandler:(void (^)(void))retryHandler
-             continueHandler:(void (^)(void))continueHandler;
+             continueHandler:(nullable void (^)(void))continueHandler;
 
 /// Puts the overlay back into the loading state after -showErrorWithMessage:...
 - (void)resetToLoading;
