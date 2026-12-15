@@ -1,5 +1,5 @@
 #!/bin/bash
-set -e
+set -eo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT="ClaudeLegacy.xcodeproj"
@@ -36,7 +36,8 @@ xcodebuild archive \
     CODE_SIGN_ENTITLEMENTS="" \
     DEVELOPMENT_TEAM="" \
     PROVISIONING_PROFILE_SPECIFIER="" \
-    | tail -5
+    2>&1 | tee "${BUILD_DIR}/xcodebuild.log" | tail -5
+# Full log: build/xcodebuild.log (pipefail makes a failed archive stop the script here)
 
 # Package IPA from archive
 echo ">> Packaging IPA..."

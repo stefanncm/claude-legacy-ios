@@ -1,0 +1,74 @@
+name: Build IPA
+
+# Builds an unsigned ClaudeLegacy.ipa on a GitHub-hosted Mac.
+# Every push publishes it as a pre-release named "build-<branch>", so the .ipa
+# can be downloaded straight to an iPhone (Releases page) and opened in
+# TrollStore, or signed with Sideloadly / AltStore.
+on:
+  push:
+    branches: ['**']
+    paths-ignore:
+      - '**.md'
+      - 'assets/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed to publish the pre-release
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      # .gitmodules points at an SSH address, which needs a key; fetch over HTTPS.
+      - name: Fetch Polyfills submodule
+        run: |
+          git submodule init
+          git config submodule.Polyfills.url https://github.com/PoomSmart/Polyfills.git
+          git submodule update --recursive --depth 1
+
+      - name: Name this build
+        run: |
+          SAFE_REF="${GITHUB_REF_NAME//\//-}"
+          echo "SAFE_REF=${SAFE_REF}" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          xcodebuild -version
+
+      - name: Build unsigned IPA
+        run: ./build.sh
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClaudeLegacy-${{ env.SAFE_REF }}-${{ env.SHORT_SHA }}
+          path: build/output/ClaudeLegacy.ipa
+          if-no-files-found: error
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log-${{ env.SHORT_SHA }}
+          path: build/xcodebuild.log
+          if-no-files-found: ignore
+
+      # One rolling pre-release per branch, replaced on every push.
+      - name: Publish pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-${SAFE_REF}"
+          gh release delete "$TAG" --cleanup-tag --yes 2>/dev/null || true
+          gh release create "$TAG" build/output/ClaudeLegacy.ipa \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "Build: ${GITHUB_REF_NAME} (${SHORT_SHA})" \
+            --notes "Unsigned IPA built from \`${GITHUB_REF_NAME}\` at ${GITHUB_SHA}. Install with TrollStore, or sign it with Sideloadly / AltStore."
