@@ -15,6 +15,12 @@
 /// turn the module counter into a real percentage on every launch but the first.
 static NSString *const kModuleCountKey = @"LastModuleCount";
 
+/// Set once the web content process has crashed on this device. While set,
+/// safe-layout.js is injected to flatten nested CSS grids, which crash the
+/// WebKit of older iOS releases (seen on 16.2). Kept across launches: the crash
+/// comes from claude.ai's markup meeting the system WebKit, so it will recur.
+static NSString *const kSafeLayoutKey = @"SafeLayoutMode";
+
 /// Seconds without any module activity before the page is assumed to be ready.
 static const NSTimeInterval kSettleAfterReadySignal = 0.3;
 static const NSTimeInterval kSettleWithoutReadySignal = 6.0;
@@ -161,17 +167,37 @@ static const NSTimeInterval kRepeatedTerminationWindow = 120.0;
         ? @"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15"
         : @"Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1";
 
-    [self injectIOSVersion];
-    [self injectCustomCSS];
-    [self injectScriptNamed:@"legacy-transpiler"];
-    [self injectScriptNamed:@"patch"];
-    [PolyfillsLoader injectPolyfillsIntoController:_webView.configuration.userContentController];
+    [self installUserScripts];
 
     [self.loadingOverlay setProgress:0.05 animated:YES];
     [self.loadingOverlay setStage:@"Connecting to claude.ai" detail:nil];
 
     [_webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://claude.ai"]]];
 //    [_webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"http://192.168.1.136:3000"]]];
+}
+
+/// (Re)installs every document-start script. Safe to call again before a
+/// reload: user scripts are replaced, script message handlers are kept.
+- (void)installUserScripts {
+    [_webView.configuration.userContentController removeAllUserScripts];
+    [self injectIOSVersion];
+    [self injectCustomCSS];
+    [self injectScriptNamed:@"legacy-transpiler"];
+    [self injectScriptNamed:@"patch"];
+    if ([self isSafeLayoutEnabled]) {
+        [self injectScriptNamed:@"safe-layout"];
+    }
+    [PolyfillsLoader injectPolyfillsIntoController:_webView.configuration.userContentController];
+}
+
+- (BOOL)isSafeLayoutEnabled {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:kSafeLayoutKey];
+}
+
+/// The grid crash is a bug in the system WebKit of older iOS; on iOS 17 and
+/// later a web process kill is just memory pressure, so leave layout alone.
+- (BOOL)canUseSafeLayout {
+    return ![[NSProcessInfo processInfo] isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){17, 0, 0}];
 }
 
 - (UIStatusBarStyle)preferredStatusBarStyle {
@@ -511,6 +537,17 @@ static const NSTimeInterval kRepeatedTerminationWindow = 120.0;
     self.lastTerminationAt = now;
     NSLog(@"[webview] content process terminated%@", repeated ? @" again" : @"");
 
+    if (!self.isSafeLayoutEnabled && self.canUseSafeLayout) {
+        // On older iOS the usual cause is WebKit crashing on claude.ai's nested
+        // CSS grids, which happens on every load. Switch to the safe layout
+        // for good and try again.
+        NSLog(@"[webview] enabling safe layout mode");
+        [[NSUserDefaults standardUserDefaults] setBool:YES forKey:kSafeLayoutKey];
+        [self installUserScripts];
+        [self reloadUnderOverlayWithStage:@"Switching to safe layout mode"];
+        return;
+    }
+
     if (!repeated) {
         // Usually a one-off jetsam kill: come back on our own instead of
         // making the user tap through an error screen.
@@ -526,7 +563,7 @@ static const NSTimeInterval kRepeatedTerminationWindow = 120.0;
         [self showLoadingOverlay];
     }
     [self showFailure:@"The web process stopped again — the device may be running out of memory. Closing other apps can help."
-              details:nil
+              details:self.isSafeLayoutEnabled ? @"Safe layout mode was on." : nil
         allowContinue:NO];
 }
 
