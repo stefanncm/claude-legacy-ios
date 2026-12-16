@@ -25,8 +25,10 @@ on:
 permissions:
   contents: write   # needed to publish the pre-release
 
+# Per runner type, so manual runs on several Mac pools can wait side by side
+# when GitHub is short of capacity; the first to finish publishes the release.
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-${{ github.ref }}-${{ inputs.runner || 'default' }}
   cancel-in-progress: true
 
 jobs:
