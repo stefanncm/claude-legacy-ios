@@ -28,6 +28,7 @@
   };
 
   const reportError = (message, fatal) => {
+    console.error("[legacy] " + message);
     status({ stage: "error", message: String(message), fatal: !!fatal });
   };
 
@@ -71,10 +72,6 @@
     };
   }
 
-  // Watches for the entry <script> so it can be routed through the transpiler.
-  // Assigned below; disconnected once the app has painted (see checkReady).
-  let observer = null;
-
   // The page is considered loaded once module activity settles and something is painted.
   let readySent = false;
   let readyTimer = null;
@@ -87,13 +84,6 @@
     if (document.readyState === "complete" && painted) {
       readySent = true;
       status({ stage: "ready" });
-      // The entry script has long been intercepted by now. Left running, a
-      // subtree observer on the whole document fires for every DOM change for
-      // the life of the page — including each chunk of a streamed reply.
-      if (observer) {
-        observer.disconnect();
-        observer = null;
-      }
       return;
     }
     // Claude paints well after the last module runs — around 15s in on a fast
@@ -115,11 +105,26 @@
     window.LegacyTranspiler.init({
       BASE_URL,
       runScript: (code, src) => {
-        window.webkit.messageHandlers.patchScript.postMessage({
-          code: code,
-          file: shortName(src),
-        });
-        scheduleReadyCheck();
+        const execute = () => {
+          window.webkit.messageHandlers.patchScript.postMessage({
+            code: code + "\n//# sourceURL=" + src.replace(/[\r\n\u2028\u2029]/g, "") + "\n",
+            file: shortName(src),
+          });
+          scheduleReadyCheck();
+        };
+
+        // The native bridge executes classic scripts immediately. Wait until
+        // HTML parsing has finished so app modules can find their DOM targets.
+        if (document.readyState === "loading") {
+          const onReadyStateChange = () => {
+            if (document.readyState === "loading") return;
+            document.removeEventListener("readystatechange", onReadyStateChange);
+            execute();
+          };
+          document.addEventListener("readystatechange", onReadyStateChange);
+        } else {
+          execute();
+        }
       },
       target: {
         platform: 'iOS',
@@ -131,21 +136,25 @@
     return;
   }
 
-  observer = new MutationObserver((mutations) => {
+  const observer = new MutationObserver((mutations) => {
     for (const mutation of mutations) {
       for (const node of mutation.addedNodes) {
-        if (node.tagName === "SCRIPT" && node.src && node.src.includes('index')) {
+        // Claude's entry is now also served as signin-*.js or shared-*.js.
+        // Run app modules through the transpiler before WebKit parses them.
+        if (node.tagName === "SCRIPT" && node.src &&
+            node.src.startsWith(BASE_URL + "/") &&
+            (node.type === "module" || /\/index-[^/]+\.js(?:[?#]|$)/.test(node.src))) {
           node.type = "javascript/blocked";
           const src = node.src;
+          const fail = (e) => reportError(
+            "Failed to transpile " + shortName(src) + ": " + (e && e.message ? e.message : e),
+            true
+          );
           try {
-            window.LegacyTranspiler.loadCode(src)
+            console.info("[legacy] Intercepted module: " + shortName(src));
+            Promise.resolve(window.LegacyTranspiler.loadCode(src)).catch(fail);
           } catch (e) {
-            // The entry chunk is blocked at this point, so failing here means
-            // nothing will ever render.
-            reportError(
-              "Failed to transpile " + shortName(src) + ": " + (e && e.message ? e.message : e),
-              true
-            );
+            fail(e);
           }
         }
       }

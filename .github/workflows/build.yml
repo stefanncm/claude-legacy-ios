@@ -43,12 +43,26 @@ jobs:
       - name: Check out
         uses: actions/checkout@v4
 
-      # .gitmodules points at an SSH address, which needs a key; fetch over HTTPS.
-      - name: Fetch Polyfills submodule
+      # Polyfills' .gitmodules entry is an SSH address, which needs a key;
+      # fetch it over HTTPS. legacy-transpiler is already HTTPS.
+      - name: Fetch submodules
         run: |
           git submodule init
           git config submodule.Polyfills.url https://github.com/PoomSmart/Polyfills.git
           git submodule update --recursive --depth 1
+          git submodule status
+
+      # The Xcode build runs scripts/build-transpiler.sh, which needs Node and
+      # Yarn Classic (1.x) to build packages/legacy-transpiler.
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Yarn Classic
+        run: |
+          npm install --global yarn@1
+          yarn --version
 
       - name: Name this build
         run: |
@@ -58,7 +72,9 @@ jobs:
           xcodebuild -version
 
       - name: Build unsigned IPA
-        run: ./build.sh
+        run: |
+          export NODE_BINARY="$(command -v node)"
+          ./scripts/build.sh
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4

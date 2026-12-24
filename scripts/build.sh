@@ -1,7 +1,7 @@
 #!/bin/bash
-set -eo pipefail
+set -euo pipefail
 
-PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROJECT="ClaudeLegacy.xcodeproj"
 SCHEME="ClaudeLegacy"
 BUILD_DIR="${PROJECT_DIR}/build"
@@ -9,13 +9,19 @@ ARCHIVE_PATH="${BUILD_DIR}/ClaudeLegacy.xcarchive"
 OUTPUT_DIR="${BUILD_DIR}/output"
 IPA_NAME="ClaudeLegacy.ipa"
 
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--serve" ]; }; then
+    echo "Usage: $0 [--serve]" >&2
+    exit 2
+fi
+
 echo "=== ClaudeLegacy IPA Builder ==="
 
-# Init submodules if needed
-if [ ! -f "${PROJECT_DIR}/Polyfills/layout/Library/Application Support/Polyfills/polyfills.js" ]; then
-    echo ">> Initializing submodules..."
-    cd "${PROJECT_DIR}"
-    git submodule update --init --recursive
+# Initialize only missing dependencies; do not reset a developer's submodule edits.
+if [ ! -d "${PROJECT_DIR}/packages/Polyfills/layout/Library/Application Support/Polyfills/scripts" ]; then
+    git -C "${PROJECT_DIR}" submodule update --init --recursive -- packages/Polyfills
+fi
+if [ ! -f "${PROJECT_DIR}/packages/legacy-transpiler/src/index.ts" ]; then
+    git -C "${PROJECT_DIR}" submodule update --init --recursive -- packages/legacy-transpiler
 fi
 
 # Clean previous build
@@ -37,7 +43,7 @@ xcodebuild archive \
     DEVELOPMENT_TEAM="" \
     PROVISIONING_PROFILE_SPECIFIER="" \
     2>&1 | tee "${BUILD_DIR}/xcodebuild.log" | tail -5
-# Full log: build/xcodebuild.log (pipefail makes a failed archive stop the script here)
+# Full log: build/xcodebuild.log
 
 # Package IPA from archive
 echo ">> Packaging IPA..."
@@ -67,3 +73,7 @@ echo ""
 echo "=== Done ==="
 echo "IPA: ${OUTPUT_DIR}/${IPA_NAME}"
 echo "Size: $(du -h "${OUTPUT_DIR}/${IPA_NAME}" | cut -f1)"
+
+if [ "${1:-}" = "--serve" ]; then
+    exec python3 "${PROJECT_DIR}/scripts/serve-ipa.py"
+fi
