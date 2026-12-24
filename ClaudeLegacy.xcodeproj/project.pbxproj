@@ -21,6 +21,7 @@
 		CEADC8662F5E8F29000F74EA /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = CEADC82E2F5E8F29000F74EA /* Assets.xcassets */; };
 		E92D5D8E2FC17322005460E8 /* patch.js in Resources */ = {isa = PBXBuildFile; fileRef = CEADC85D2F5E8F29000F74EA /* patch.js */; };
 		E9D1A0012FD0000000C0FFEE /* safe-layout.js in Resources */ = {isa = PBXBuildFile; fileRef = E9D1A0022FD0000000C0FFEE /* safe-layout.js */; };
+		E9D1A0032FD0000000C0FFEE /* download-bridge.js in Resources */ = {isa = PBXBuildFile; fileRef = E9D1A0042FD0000000C0FFEE /* download-bridge.js */; };
 		E9AA10032FD0000000000003 /* LoadingOverlayView.m in Sources */ = {isa = PBXBuildFile; fileRef = E9AA10022FD0000000000002 /* LoadingOverlayView.m */; };
 /* End PBXBuildFile section */
 
@@ -77,6 +78,7 @@
 		CEADC8462F5E8F29000F74EA /* ClaudeLegacyUITestsLaunchTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ClaudeLegacyUITestsLaunchTests.m; sourceTree = "<group>"; };
 		CEADC85D2F5E8F29000F74EA /* patch.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = patch.js; sourceTree = "<group>"; };
 		E9D1A0022FD0000000C0FFEE /* safe-layout.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "safe-layout.js"; sourceTree = "<group>"; };
+		E9D1A0042FD0000000C0FFEE /* download-bridge.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "download-bridge.js"; sourceTree = "<group>"; };
 		E9AA10012FD0000000000001 /* LoadingOverlayView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = LoadingOverlayView.h; sourceTree = "<group>"; };
 		E9AA10022FD0000000000002 /* LoadingOverlayView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = LoadingOverlayView.m; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -146,6 +148,7 @@
 				CEADC82F2F5E8F29000F74EA /* Info.plist */,
 				CEADC85D2F5E8F29000F74EA /* patch.js */,
 				E9D1A0022FD0000000C0FFEE /* safe-layout.js */,
+				E9D1A0042FD0000000C0FFEE /* download-bridge.js */,
 				CEADC8302F5E8F29000F74EA /* main.m */,
 			);
 			path = ClaudeLegacy;
@@ -277,6 +280,7 @@
 				CEADC82D2F5E8F26000F74EA /* Main.storyboard in Resources */,
 				E92D5D8E2FC17322005460E8 /* patch.js in Resources */,
 				E9D1A0012FD0000000C0FFEE /* safe-layout.js in Resources */,
+				E9D1A0032FD0000000C0FFEE /* download-bridge.js in Resources */,
 				CEADC82A2F5E8F26000F74EA /* LaunchScreen.storyboard in Resources */,
 				CEADC8662F5E8F29000F74EA /* Assets.xcassets in Resources */,
 			);

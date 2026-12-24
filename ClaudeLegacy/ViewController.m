@@ -40,7 +40,7 @@ static const NSTimeInterval kLoadingTimeout = 60.0;
 /// (the page is crashing as fast as it comes back) is shown to the user.
 static const NSTimeInterval kRepeatedTerminationWindow = 120.0;
 
-@interface ViewController () <WKNavigationDelegate, WKScriptMessageHandler>
+@interface ViewController () <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate>
 
 @property (nonatomic) IBOutlet WKWebView *webView;
 
@@ -136,10 +136,12 @@ static const NSTimeInterval kRepeatedTerminationWindow = 120.0;
     _webView.opaque = NO;
     _webView.backgroundColor = UIColor.clearColor;
     _webView.navigationDelegate = self;
+    _webView.UIDelegate = self;
     _webView.scrollView.scrollEnabled = YES;
 
     [self.webView.configuration.userContentController addScriptMessageHandler:self name:@"patchScript"];
     [self.webView.configuration.userContentController addScriptMessageHandler:self name:@"loadingStatus"];
+    [self.webView.configuration.userContentController addScriptMessageHandler:self name:@"download"];
 
     [self.webView addObserver:self forKeyPath:@"estimatedProgress" options:0 context:NULL];
 
@@ -184,6 +186,7 @@ static const NSTimeInterval kRepeatedTerminationWindow = 120.0;
     [self injectCustomCSS];
     [self injectScriptNamed:@"legacy-transpiler"];
     [self injectScriptNamed:@"patch"];
+    [self injectScriptNamed:@"download-bridge"];
     if ([self isSafeLayoutEnabled]) {
         [self injectScriptNamed:@"safe-layout"];
     }
@@ -567,6 +570,210 @@ static const NSTimeInterval kRepeatedTerminationWindow = 120.0;
         allowContinue:NO];
 }
 
+#pragma mark - Links and downloads
+
+/// claude.ai's own pages stay in the app; anything else opens in Safari.
+- (BOOL)isClaudeURL:(NSURL *)url {
+    NSString *host = url.host.lowercaseString;
+    if (host.length == 0) {
+        return NO;
+    }
+    for (NSString *domain in @[@"claude.ai", @"anthropic.com", @"claudeusercontent.com"]) {
+        if ([host isEqualToString:domain] || [host hasSuffix:[@"." stringByAppendingString:domain]]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (void)webView:(WKWebView *)webView
+decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction
+decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+    if (@available(iOS 14.5, *)) {
+        if (navigationAction.shouldPerformDownload) {
+            decisionHandler(WKNavigationActionPolicyDownload);
+            return;
+        }
+    }
+
+    // mailto:, tel:, App Store links and the like belong to other apps.
+    NSURL *url = navigationAction.request.URL;
+    NSString *scheme = url.scheme.lowercaseString;
+    if (scheme.length > 0 &&
+        ![@[@"http", @"https", @"about", @"blob", @"data", @"javascript"] containsObject:scheme]) {
+        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+        decisionHandler(WKNavigationActionPolicyCancel);
+        return;
+    }
+
+    decisionHandler(WKNavigationActionPolicyAllow);
+}
+
+- (void)webView:(WKWebView *)webView
+decidePolicyForNavigationResponse:(WKNavigationResponse *)navigationResponse
+decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
+    if (@available(iOS 14.5, *)) {
+        BOOL attachment = NO;
+        if ([navigationResponse.response isKindOfClass:NSHTTPURLResponse.class]) {
+            NSString *disposition = [(NSHTTPURLResponse *)navigationResponse.response
+                                     valueForHTTPHeaderField:@"Content-Disposition"];
+            attachment = [disposition.lowercaseString hasPrefix:@"attachment"];
+        }
+        if (attachment || !navigationResponse.canShowMIMEType) {
+            decisionHandler(WKNavigationResponsePolicyDownload);
+            return;
+        }
+    }
+    decisionHandler(WKNavigationResponsePolicyAllow);
+}
+
+- (void)webView:(WKWebView *)webView
+navigationAction:(WKNavigationAction *)navigationAction
+didBecomeDownload:(WKDownload *)download API_AVAILABLE(ios(14.5)) {
+    download.delegate = self;
+}
+
+- (void)webView:(WKWebView *)webView
+navigationResponse:(WKNavigationResponse *)navigationResponse
+didBecomeDownload:(WKDownload *)download API_AVAILABLE(ios(14.5)) {
+    download.delegate = self;
+}
+
+- (void)download:(WKDownload *)download
+decideDestinationUsingResponse:(NSURLResponse *)response
+suggestedFilename:(NSString *)suggestedFilename
+completionHandler:(void (^)(NSURL *))completionHandler API_AVAILABLE(ios(14.5)) {
+    NSURL *destination = [self downloadDestinationForName:suggestedFilename];
+    objc_setAssociatedObject(download, @selector(downloadDidFinish:), destination, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    completionHandler(destination);
+}
+
+- (void)downloadDidFinish:(WKDownload *)download API_AVAILABLE(ios(14.5)) {
+    NSURL *file = objc_getAssociatedObject(download, @selector(downloadDidFinish:));
+    if (file) {
+        [self shareDownloadedFile:file];
+    }
+}
+
+- (void)download:(WKDownload *)download didFailWithError:(NSError *)error resumeData:(NSData *)resumeData API_AVAILABLE(ios(14.5)) {
+    [self showDownloadError:error.localizedDescription];
+}
+
+/// From download-bridge.js: { name, mime, data (base64) } or { name, error }.
+- (void)handleDownloadMessage:(id)body {
+    if (![body isKindOfClass:NSDictionary.class]) {
+        return;
+    }
+    NSString *name = [body[@"name"] isKindOfClass:NSString.class] ? body[@"name"] : @"download";
+    if ([body[@"error"] isKindOfClass:NSString.class]) {
+        [self showDownloadError:body[@"error"]];
+        return;
+    }
+    NSString *base64 = body[@"data"];
+    NSData *data = [base64 isKindOfClass:NSString.class]
+        ? [[NSData alloc] initWithBase64EncodedString:base64 options:NSDataBase64DecodingIgnoreUnknownCharacters]
+        : nil;
+    if (!data) {
+        [self showDownloadError:@"The file could not be read."];
+        return;
+    }
+    NSURL *destination = [self downloadDestinationForName:name];
+    NSError *error = nil;
+    if (![data writeToURL:destination options:NSDataWritingAtomic error:&error]) {
+        [self showDownloadError:error.localizedDescription];
+        return;
+    }
+    [self shareDownloadedFile:destination];
+}
+
+/// A fresh folder per download keeps the file's own name, even for repeats.
+- (NSURL *)downloadDestinationForName:(NSString *)name {
+    NSString *safe = [[name componentsSeparatedByCharactersInSet:
+                       [NSCharacterSet characterSetWithCharactersInString:@"/\\:"]] componentsJoinedByString:@"_"];
+    safe = [safe stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (safe.length == 0 || [safe hasPrefix:@"."]) {
+        safe = [@"download" stringByAppendingString:safe];
+    }
+    NSURL *root = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:@"Downloads"];
+    NSURL *folder = [root URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    [NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:NULL];
+    return [folder URLByAppendingPathComponent:safe];
+}
+
+- (UIViewController *)topPresenter {
+    UIViewController *top = self;
+    while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) {
+        top = top.presentedViewController;
+    }
+    return top;
+}
+
+/// The share sheet offers Save to Files, AirDrop and "Open in" other apps.
+- (void)shareDownloadedFile:(NSURL *)file {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[file]
+                                                                            applicationActivities:nil];
+        UIPopoverPresentationController *popover = sheet.popoverPresentationController;
+        if (popover) { // iPad
+            popover.sourceView = self.view;
+            popover.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+            popover.permittedArrowDirections = 0;
+        }
+        [[self topPresenter] presentViewController:sheet animated:YES completion:nil];
+    });
+}
+
+- (void)showDownloadError:(NSString *)reason {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Download failed"
+                                                                       message:reason
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+        [[self topPresenter] presentViewController:alert animated:YES completion:nil];
+    });
+}
+
+#pragma mark - WKUIDelegate
+
+/// target="_blank" links and window.open(). WKWebView drops them unless the
+/// app opens them somewhere: claude.ai pages load here, other sites in Safari.
+- (WKWebView *)webView:(WKWebView *)webView
+createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
+   forNavigationAction:(WKNavigationAction *)navigationAction
+        windowFeatures:(WKWindowFeatures *)windowFeatures {
+    NSURL *url = navigationAction.request.URL;
+    if (url == nil || url.absoluteString.length == 0) {
+        return nil;
+    }
+    if ([self isClaudeURL:url]) {
+        [webView loadRequest:navigationAction.request];
+    } else if ([@[@"http", @"https"] containsObject:url.scheme.lowercaseString]) {
+        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+    }
+    return nil;
+}
+
+// Without these, alert()/confirm() calls from the page are dropped silently.
+- (void)webView:(WKWebView *)webView runJavaScriptAlertPanelWithMessage:(NSString *)message
+initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))completionHandler {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:nil message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel
+                                            handler:^(UIAlertAction *a) { completionHandler(); }]];
+    [[self topPresenter] presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)webView:(WKWebView *)webView runJavaScriptConfirmPanelWithMessage:(NSString *)message
+initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))completionHandler {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:nil message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel
+                                            handler:^(UIAlertAction *a) { completionHandler(NO); }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *a) { completionHandler(YES); }]];
+    [[self topPresenter] presentViewController:alert animated:YES completion:nil];
+}
+
 #pragma mark - WKScriptMessageHandler
 
 - (void)userContentController:(WKUserContentController *)userContentController
@@ -574,6 +781,11 @@ static const NSTimeInterval kRepeatedTerminationWindow = 120.0;
 {
     if ([message.name isEqualToString:@"loadingStatus"]) {
         [self handleLoadingStatus:message.body];
+        return;
+    }
+
+    if ([message.name isEqualToString:@"download"]) {
+        [self handleDownloadMessage:message.body];
         return;
     }
 
