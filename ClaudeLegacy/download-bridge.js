@@ -11,28 +11,12 @@
 // links, window.open(blob), navigator.share({ files }), and — via the native
 // side — navigating the page to a blob:/data: URL. Server downloads (an
 // attachment response) are handled natively with WKDownload on iOS 14.5+.
-//
-// It also keeps a short log of what it saw, shown by a three-finger tap, so a
-// download that still does nothing can be diagnosed on the device.
 // Plain ES2017: this must parse on the oldest WebKit the app supports.
 (function () {
   "use strict";
 
   var handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.download;
   if (!handler) return;
-
-  // ---- diagnostic log ------------------------------------------------------
-  var logLines = [];
-  function log(msg) {
-    var t = new Date();
-    var stamp = ("0" + t.getMinutes()).slice(-2) + ":" + ("0" + t.getSeconds()).slice(-2);
-    logLines.push(stamp + " " + msg);
-    if (logLines.length > 60) logLines.shift();
-  }
-  function short(url) {
-    url = String(url || "");
-    return url.length > 90 ? url.slice(0, 87) + "…" : url;
-  }
 
   // ---- blob registry -------------------------------------------------------
   // Pages often revoke a blob URL right after clicking it, before an async
@@ -42,10 +26,7 @@
   var nativeRevoke = URL.revokeObjectURL;
   URL.createObjectURL = function (obj) {
     var url = nativeCreate.apply(this, arguments);
-    if (obj instanceof Blob) {
-      blobs[url] = obj;
-      log("createObjectURL " + (obj.type || "?") + " " + obj.size + "B");
-    }
+    if (obj instanceof Blob) blobs[url] = obj;
     return url;
   };
   URL.revokeObjectURL = function (url) {
@@ -64,7 +45,6 @@
   }
 
   function post(name, blob) {
-    log("→ app: " + name + " (" + blob.size + "B)");
     var reader = new FileReader();
     reader.onload = function () {
       var result = String(reader.result || "");
@@ -81,7 +61,6 @@
   }
 
   function fail(name, reason) {
-    log("✗ " + name + ": " + reason);
     handler.postMessage({ name: name, error: reason });
   }
 
@@ -90,16 +69,12 @@
   }
 
   // Returns true when the download was taken over.
-  function handle(anchor, href, via) {
+  function handle(anchor, href) {
     if (!href) return false;
     var blob = blobs[href];
     var isBlobOrData = /^(blob|data):/i.test(href);
     var wantsDownload = !!(anchor && anchor.hasAttribute && anchor.hasAttribute("download"));
-    if (!blob && !isBlobOrData && !(wantsDownload && isSameOrigin(href))) {
-      if (wantsDownload) log(via + ": cross-origin download link, left to the app: " + short(href));
-      return false;
-    }
-    log(via + ": " + short(href));
+    if (!blob && !isBlobOrData && !(wantsDownload && isSameOrigin(href))) return false;
 
     if (blob) {
       post(fileNameFor(anchor, href, blob), blob);
@@ -119,17 +94,14 @@
 
   // Called by the app when the page tries to navigate to a blob:/data: URL.
   window.__claudeLegacyDownloadURL = function (url) {
-    if (!handle(null, url, "navigation")) fail("download", "nothing to save at " + short(url));
-  };
-  window.__claudeLegacyDownloadLog = function () {
-    return logLines.join("\n");
+    if (!handle(null, url)) fail("download", "There was nothing to save.");
   };
 
   // ---- hooks ---------------------------------------------------------------
   // a.click(), including on anchors that were never attached to the page.
   var nativeClick = HTMLAnchorElement.prototype.click;
   HTMLAnchorElement.prototype.click = function () {
-    if (handle(this, this.href, "a.click")) return;
+    if (handle(this, this.href)) return;
     return nativeClick.apply(this, arguments);
   };
 
@@ -137,7 +109,7 @@
   var nativeDispatch = EventTarget.prototype.dispatchEvent;
   EventTarget.prototype.dispatchEvent = function (event) {
     if (event && event.type === "click" && this instanceof HTMLAnchorElement &&
-        handle(this, this.href, "dispatchEvent")) {
+        handle(this, this.href)) {
       return false;
     }
     return nativeDispatch.apply(this, arguments);
@@ -148,22 +120,14 @@
   document.addEventListener("click", function (event) {
     var el = event.target;
     var anchor = el && el.closest ? el.closest("a[href]") : null;
-    var label = el && el.closest ? el.closest("button,a,[role=button],[role=menuitem]") : null;
-    if (label) {
-      var text = (label.getAttribute("aria-label") || label.textContent || "").trim().slice(0, 40);
-      log("tap " + label.tagName.toLowerCase() + (text ? " \"" + text + "\"" : ""));
-    }
     if (event.defaultPrevented || !anchor) return;
-    if (handle(anchor, anchor.href, "link")) event.preventDefault();
+    if (handle(anchor, anchor.href)) event.preventDefault();
   }, true);
 
   // window.open(blobUrl) — e.g. "open in new tab" for a generated file.
   var nativeOpen = window.open;
   window.open = function (url) {
-    if (typeof url === "string") {
-      log("window.open " + short(url));
-      if (handle(null, url, "window.open")) return null;
-    }
+    if (typeof url === "string" && handle(null, url)) return null;
     return nativeOpen.apply(this, arguments);
   };
 
@@ -172,7 +136,6 @@
   var nativeShare = navigator.share ? navigator.share.bind(navigator) : null;
   navigator.share = function (data) {
     var files = data && data.files ? Array.prototype.slice.call(data.files) : [];
-    log("navigator.share " + files.length + " file(s)" + (data && data.url ? " url=" + short(data.url) : ""));
     if (files.length) {
       files.forEach(function (f) { post(f.name || "download", f); });
       return Promise.resolve();
@@ -185,6 +148,4 @@
     if (data && data.files && data.files.length) return true;
     return nativeCanShare ? nativeCanShare(data) : !!(data && (data.url || data.text || data.title));
   };
-
-  log("download bridge ready");
 })();
