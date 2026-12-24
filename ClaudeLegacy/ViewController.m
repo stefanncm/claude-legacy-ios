@@ -40,7 +40,7 @@ static const NSTimeInterval kLoadingTimeout = 60.0;
 /// (the page is crashing as fast as it comes back) is shown to the user.
 static const NSTimeInterval kRepeatedTerminationWindow = 120.0;
 
-@interface ViewController () <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate>
+@interface ViewController () <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate, UIGestureRecognizerDelegate>
 
 @property (nonatomic) IBOutlet WKWebView *webView;
 
@@ -59,6 +59,8 @@ static const NSTimeInterval kRepeatedTerminationWindow = 120.0;
 @property (nonatomic, copy, nullable) NSString *siteBuild;
 @property (nonatomic, assign) BOOL showingFailure;
 @property (nonatomic, strong, nullable) NSDate *lastTerminationAt;
+/// Recent link/download decisions, shown with the page's log by a three-finger tap.
+@property (nonatomic, strong) NSMutableArray<NSString *> *downloadLog;
 
 @end
 
@@ -144,6 +146,14 @@ static const NSTimeInterval kRepeatedTerminationWindow = 120.0;
     [self.webView.configuration.userContentController addScriptMessageHandler:self name:@"download"];
 
     [self.webView addObserver:self forKeyPath:@"estimatedProgress" options:0 context:NULL];
+
+    // Three-finger tap: show what happened to recent downloads and links.
+    UITapGestureRecognizer *diagnostics = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                                  action:@selector(showDownloadDiagnostics)];
+    diagnostics.numberOfTouchesRequired = 3;
+    diagnostics.cancelsTouchesInView = NO;
+    diagnostics.delegate = self;
+    [self.webView addGestureRecognizer:diagnostics];
 
     //[self showLoadingOverlay];
 
@@ -596,9 +606,25 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
         }
     }
 
-    // mailto:, tel:, App Store links and the like belong to other apps.
     NSURL *url = navigationAction.request.URL;
     NSString *scheme = url.scheme.lowercaseString;
+    BOOL mainFrame = navigationAction.targetFrame == nil || navigationAction.targetFrame.isMainFrame;
+    if (mainFrame) {
+        [self logDownload:[NSString stringWithFormat:@"navigate %@", [self shortURL:url]]];
+    }
+
+    // Navigating the page itself to a file (location = blobUrl) would replace
+    // claude.ai with the raw file; hand it to the download bridge instead.
+    if (mainFrame && ([scheme isEqualToString:@"blob"] || [scheme isEqualToString:@"data"])) {
+        NSString *js = [NSString stringWithFormat:
+                        @"window.__claudeLegacyDownloadURL && window.__claudeLegacyDownloadURL(%@)",
+                        [self jsStringLiteral:url.absoluteString]];
+        [webView evaluateJavaScript:js completionHandler:nil];
+        decisionHandler(WKNavigationActionPolicyCancel);
+        return;
+    }
+
+    // mailto:, tel:, App Store links and the like belong to other apps.
     if (scheme.length > 0 &&
         ![@[@"http", @"https", @"about", @"blob", @"data", @"javascript"] containsObject:scheme]) {
         [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
@@ -620,6 +646,9 @@ decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
             attachment = [disposition.lowercaseString hasPrefix:@"attachment"];
         }
         if (attachment || !navigationResponse.canShowMIMEType) {
+            [self logDownload:[NSString stringWithFormat:@"server download %@ (%@)",
+                               [self shortURL:navigationResponse.response.URL],
+                               navigationResponse.response.MIMEType ?: @"?"]];
             decisionHandler(WKNavigationResponsePolicyDownload);
             return;
         }
@@ -656,6 +685,7 @@ completionHandler:(void (^)(NSURL *))completionHandler API_AVAILABLE(ios(14.5)) 
 }
 
 - (void)download:(WKDownload *)download didFailWithError:(NSError *)error resumeData:(NSData *)resumeData API_AVAILABLE(ios(14.5)) {
+    [self logDownload:[NSString stringWithFormat:@"server download failed: %@", error.localizedDescription]];
     [self showDownloadError:error.localizedDescription];
 }
 
@@ -665,6 +695,7 @@ completionHandler:(void (^)(NSURL *))completionHandler API_AVAILABLE(ios(14.5)) 
         return;
     }
     NSString *name = [body[@"name"] isKindOfClass:NSString.class] ? body[@"name"] : @"download";
+    [self logDownload:[NSString stringWithFormat:@"file from page: %@", name]];
     if ([body[@"error"] isKindOfClass:NSString.class]) {
         [self showDownloadError:body[@"error"]];
         return;
@@ -710,6 +741,7 @@ completionHandler:(void (^)(NSURL *))completionHandler API_AVAILABLE(ios(14.5)) 
 
 /// The share sheet offers Save to Files, AirDrop and "Open in" other apps.
 - (void)shareDownloadedFile:(NSURL *)file {
+    [self logDownload:[NSString stringWithFormat:@"share sheet: %@", file.lastPathComponent]];
     dispatch_async(dispatch_get_main_queue(), ^{
         UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[file]
                                                                             applicationActivities:nil];
@@ -733,6 +765,54 @@ completionHandler:(void (^)(NSURL *))completionHandler API_AVAILABLE(ios(14.5)) 
     });
 }
 
+#pragma mark - Download diagnostics
+
+- (NSString *)shortURL:(NSURL *)url {
+    NSString *s = url.absoluteString ?: @"(none)";
+    return s.length > 90 ? [[s substringToIndex:87] stringByAppendingString:@"…"] : s;
+}
+
+- (void)logDownload:(NSString *)line {
+    if (!self.downloadLog) {
+        self.downloadLog = [NSMutableArray array];
+    }
+    NSDateFormatter *f = [[NSDateFormatter alloc] init];
+    f.dateFormat = @"mm:ss";
+    [self.downloadLog addObject:[NSString stringWithFormat:@"%@ %@", [f stringFromDate:[NSDate date]], line]];
+    if (self.downloadLog.count > 40) {
+        [self.downloadLog removeObjectAtIndex:0];
+    }
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES;
+}
+
+- (void)showDownloadDiagnostics {
+    if ([self topPresenter] != self) {
+        return;
+    }
+    NSString *version = [NSString stringWithFormat:@"%@ (%@)",
+                         NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"],
+                         NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"]];
+    NSString *nativeLog = self.downloadLog.count ? [self.downloadLog componentsJoinedByString:@"\n"] : @"(empty)";
+    [self.webView evaluateJavaScript:@"window.__claudeLegacyDownloadLog ? window.__claudeLegacyDownloadLog() : '(bridge not loaded)'"
+                   completionHandler:^(id result, NSError *error) {
+        NSString *pageLog = [result isKindOfClass:NSString.class] && [result length] ? result
+                          : (error ? error.localizedDescription : @"(empty)");
+        NSString *text = [NSString stringWithFormat:@"Version %@ · iOS %@\n\nPAGE\n%@\n\nAPP\n%@",
+                          version, UIDevice.currentDevice.systemVersion, pageLog, nativeLog];
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Download log"
+                                                                       message:text
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Copy" style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *a) { UIPasteboard.generalPasteboard.string = text; }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+    }];
+}
+
 #pragma mark - WKUIDelegate
 
 /// target="_blank" links and window.open(). WKWebView drops them unless the
@@ -742,10 +822,16 @@ createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
    forNavigationAction:(WKNavigationAction *)navigationAction
         windowFeatures:(WKWindowFeatures *)windowFeatures {
     NSURL *url = navigationAction.request.URL;
+    [self logDownload:[NSString stringWithFormat:@"new tab %@", [self shortURL:url]]];
     if (url == nil || url.absoluteString.length == 0) {
         return nil;
     }
-    if ([self isClaudeURL:url]) {
+    if ([url.scheme.lowercaseString isEqualToString:@"blob"] || [url.scheme.lowercaseString isEqualToString:@"data"]) {
+        NSString *js = [NSString stringWithFormat:
+                        @"window.__claudeLegacyDownloadURL && window.__claudeLegacyDownloadURL(%@)",
+                        [self jsStringLiteral:url.absoluteString]];
+        [webView evaluateJavaScript:js completionHandler:nil];
+    } else if ([self isClaudeURL:url]) {
         [webView loadRequest:navigationAction.request];
     } else if ([@[@"http", @"https"] containsObject:url.scheme.lowercaseString]) {
         [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
