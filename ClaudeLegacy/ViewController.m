@@ -182,6 +182,7 @@ static UIImage *CLSymbol(NSArray<NSString *> *names) {
 @property (nonatomic, assign) BOOL sidebarOpen;
 /// TEMPORARY (speed checks): native module evaluation since the last page change.
 @property (nonatomic, assign) NSUInteger perfEvalCount;
+@property (nonatomic, assign) NSUInteger perfDirectCount;
 @property (nonatomic, assign) double perfEvalTotal;
 @property (nonatomic, assign) double perfEvalMax;
 @property (nonatomic, assign) double perfBytes;
@@ -629,6 +630,7 @@ static UIImage *CLSymbol(NSArray<NSString *> *names) {
         if (![path isEqualToString:self.perfPath ?: @""]) {
             self.perfPath = path;
             self.perfEvalCount = 0;
+            self.perfDirectCount = 0;
             self.perfEvalTotal = self.perfEvalMax = self.perfBytes = 0;
         }
         return;
@@ -1019,9 +1021,9 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other 
     if ([self topPresenter] != self) {
         return;
     }
-    NSString *appPerf = [NSString stringWithFormat:@"App: ran %lu modules (%.1f MB) since opening this page, %.1f s in total, slowest %.0f ms. Build %@.",
-                         (unsigned long)self.perfEvalCount, self.perfBytes / 1048576.0, self.perfEvalTotal / 1000,
-                         self.perfEvalMax, NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"]];
+    NSString *appPerf = [NSString stringWithFormat:@"App: %lu modules ran in the page directly; %lu went through the app (%.1f MB, %.1f s in total, slowest %.0f ms) since opening this page. Build %@.",
+                         (unsigned long)self.perfDirectCount, (unsigned long)self.perfEvalCount, self.perfBytes / 1048576.0,
+                         self.perfEvalTotal / 1000, self.perfEvalMax, NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"]];
     [self.webView evaluateJavaScript:@"(window.__claudeLegacyPerf ? window.__claudeLegacyPerf() + '\\n' : '') + (window.__claudeLegacyOutline ? window.__claudeLegacyOutline() : '')"
                    completionHandler:^(id result, NSError *error) {
         NSString *outline = [result isKindOfClass:NSString.class]
@@ -1122,6 +1124,19 @@ initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))completi
     if ([message.body isKindOfClass:NSDictionary.class]) {
         code = message.body[@"code"];
         file = message.body[@"file"];
+
+        // Already run in the page by patch.js (direct eval): just count it.
+        if ([message.body[@"ran"] boolValue]) {
+            [self noteActivity];
+            [self noteSiteBuildFromFile:file];
+            self.modulesDone += 1;
+            self.perfDirectCount += 1;
+            if ([self isLoadingOverlayVisible]) {
+                [self.loadingOverlay setStage:[self moduleStageText] detail:file];
+                [self updateModuleProgress];
+            }
+            return;
+        }
     }
     if (![code isKindOfClass:NSString.class]) {
         return;

@@ -101,15 +101,44 @@
     readyTimer = setTimeout(checkReady, 800);
   };
 
+  // Run a transpiled module in the page itself when claude.ai's CSP allows
+  // eval: sending every module through the native bridge copies it twice and
+  // queues it behind the app (about 27 ms per module on an iPhone SE, 11 s for
+  // the ~420 modules of one page). Decided on the first module and remembered.
+  // Every module body is wrapped in an async IIFE, so a synchronous throw from
+  // eval means nothing ran yet (CSP refusal or a syntax error) and the native
+  // path can safely take over and report it as before.
+  let directEval = null; // null: not tried yet, true: allowed, false: refused
+  const runDirect = (full, file) => {
+    if (directEval === false) return false;
+    try {
+      (0, eval)(full);
+    } catch (e) {
+      if (directEval === null && e instanceof EvalError) {
+        directEval = false; // CSP has no 'unsafe-eval'
+        window.__claudeLegacyDirectEval = false;
+      }
+      return false;
+    }
+    if (directEval === null) {
+      directEval = true;
+      window.__claudeLegacyDirectEval = true;
+    }
+    // Tell the app, so its loading progress and checks still count modules.
+    window.webkit.messageHandlers.patchScript.postMessage({ file, ran: true });
+    return true;
+  };
+
   try {
     window.LegacyTranspiler.init({
       BASE_URL,
       runScript: (code, src) => {
         const execute = () => {
-          window.webkit.messageHandlers.patchScript.postMessage({
-            code: code + "\n//# sourceURL=" + src.replace(/[\r\n\u2028\u2029]/g, "") + "\n",
-            file: shortName(src),
-          });
+          const full = code + "\n//# sourceURL=" + src.replace(/[\r\n\u2028\u2029]/g, "") + "\n";
+          const file = shortName(src);
+          if (!runDirect(full, file)) {
+            window.webkit.messageHandlers.patchScript.postMessage({ code: full, file });
+          }
           scheduleReadyCheck();
         };
 

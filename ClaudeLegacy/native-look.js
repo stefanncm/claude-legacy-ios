@@ -390,7 +390,9 @@
   window.__claudeLegacyPerf = function () {
     var last = perf.lastModuleAt ? ((perf.lastModuleAt - perf.navAt) / 1000).toFixed(1) + " s" : "-";
     return "Page " + perf.path + ": " + perf.newModules + " new modules (" + perf.hits + " from cache, " +
-      perf.misses + " translated now), last one " + last + " after opening. Log calls dropped: " + perf.silenced + ".";
+      perf.misses + " translated now), last one " + last + " after opening. Log calls dropped: " + perf.silenced +
+      ". Direct run: " + (window.__claudeLegacyDirectEval === true ? "allowed" :
+        window.__claudeLegacyDirectEval === false ? "blocked by claude.ai" : "not tried yet") + ".";
   };
 
   // TEMPORARY (design work): an outline of the visible layout — element
