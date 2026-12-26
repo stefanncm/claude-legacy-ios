@@ -180,6 +180,7 @@ static UIImage *CLSymbol(NSArray<NSString *> *names) {
 @property (nonatomic, strong) NSLayoutConstraint *webViewAboveSafeArea;
 @property (nonatomic, assign) BOOL keyboardVisible;
 @property (nonatomic, assign) BOOL sidebarOpen;
+@property (nonatomic, strong, nullable) NSDate *lastSoftRefreshAt;
 /// TEMPORARY (speed checks): native module evaluation since the last page change.
 @property (nonatomic, assign) NSUInteger perfEvalCount;
 @property (nonatomic, assign) NSUInteger perfDirectCount;
@@ -349,8 +350,35 @@ static UIImage *CLSymbol(NSArray<NSString *> *names) {
     return UIStatusBarStyleDefault;
 }
 
+/// Pull to refresh. A full reload restarts claude.ai, which re-runs all of its
+/// code — the same long wait as a cold launch. So the first pull only asks the
+/// page to re-fetch its data (native-look.js); a second pull within 5 s, or a
+/// page that never finished loading, gets the full reload.
 - (void)handleRefresh:(UIRefreshControl *)refreshControl {
-    [_webView reload];
+    NSDate *now = [NSDate date];
+    BOOL secondPull = self.lastSoftRefreshAt && [now timeIntervalSinceDate:self.lastSoftRefreshAt] < 5.0;
+    if (secondPull || !(self.pageReady || self.modulesDone > 0)) {
+        self.lastSoftRefreshAt = nil;
+        [_webView reload];
+        return;
+    }
+    self.lastSoftRefreshAt = now;
+    __weak typeof(self) weakSelf = self;
+    [_webView evaluateJavaScript:@"window.__claudeLegacySoftRefresh ? window.__claudeLegacySoftRefresh() : false"
+               completionHandler:^(id result, NSError *error) {
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf) {
+            return;
+        }
+        if (![result isKindOfClass:NSNumber.class] || ![result boolValue]) {
+            strongSelf.lastSoftRefreshAt = nil;
+            [strongSelf.webView reload];
+            return;
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [refreshControl endRefreshing];
+        });
+    }];
 }
 
 #pragma mark - Loading overlay

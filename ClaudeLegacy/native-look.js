@@ -341,6 +341,21 @@
   document.addEventListener("DOMContentLoaded", schedule);
   window.addEventListener("popstate", schedule);
 
+  // Pull to refresh without restarting claude.ai: the app re-fetches its data
+  // when the window regains focus or comes back online (React Query's focus
+  // and online managers), and re-renders the current route on popstate.
+  window.__claudeLegacySoftRefresh = function () {
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("online"));
+      window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  };
+
   // Tab bar navigation without reloading the app (a reload re-transpiles
   // everything and takes long). Prefer claude.ai's own link when it is in the
   // page; otherwise change the URL with pushState and announce it with
