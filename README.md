@@ -2,6 +2,6 @@
 
 Unsigned builds for TrollStore / Sideloadly / AltStore.
 
-- `ClaudeLegacy-1.0.13-build30.ipa` — built by GitHub Actions from `fix/web-process-crash-recovery` at 74ff01a (native look, stage 2: composer pill and app-style sidebar):
+- `ClaudeLegacy-1.0.13-build32.ipa` — built by GitHub Actions from `fix/web-process-crash-recovery` (native look; one-tap Send; tab bar no longer gets stuck hidden):
   upstream 1.0.13 (claude.ai's renamed entry scripts), downloads and new-tab links,
   web process crash recovery, and safe layout mode for the iOS 16.2 nested-grid WebKit crash.
