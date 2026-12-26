@@ -179,6 +179,7 @@ static UIImage *CLSymbol(NSArray<NSString *> *names) {
 @property (nonatomic, strong) NSLayoutConstraint *webViewAboveTabBar;
 @property (nonatomic, strong) NSLayoutConstraint *webViewAboveSafeArea;
 @property (nonatomic, assign) BOOL keyboardVisible;
+@property (nonatomic, assign) BOOL sidebarOpen;
 
 @end
 
@@ -262,6 +263,7 @@ static UIImage *CLSymbol(NSArray<NSString *> *names) {
     [self.webView.configuration.userContentController addScriptMessageHandler:self name:@"patchScript"];
     [self.webView.configuration.userContentController addScriptMessageHandler:self name:@"loadingStatus"];
     [self.webView.configuration.userContentController addScriptMessageHandler:self name:@"download"];
+    [self.webView.configuration.userContentController addScriptMessageHandler:self name:@"nativeLook"];
 
     [self.webView addObserver:self forKeyPath:@"estimatedProgress" options:0 context:NULL];
     [self.webView addObserver:self forKeyPath:@"URL" options:0 context:NULL];
@@ -950,7 +952,7 @@ static NSString *const kTabPaths[] = { @"/new", @"/projects", @"/code", @"/artif
     }
     NSURL *url = self.webView.URL;
     NSString *path = url.path.length ? url.path : @"/";
-    BOOL show = [self isClaudeURL:url] && [self isAppPath:path] && !self.keyboardVisible;
+    BOOL show = [self isClaudeURL:url] && [self isAppPath:path] && !self.keyboardVisible && !self.sidebarOpen;
     self.tabBar.selectedIndex = [self tabIndexForPath:path];
     [self setTabBarShown:show];
 }
@@ -1069,6 +1071,17 @@ initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))completi
 
     if ([message.name isEqualToString:@"download"]) {
         [self handleDownloadMessage:message.body];
+        return;
+    }
+
+    // From native-look.js: the sidebar has its own bottom bar (settings,
+    // Search, compose), so the tab bar steps aside while it is open.
+    if ([message.name isEqualToString:@"nativeLook"] && [message.body isKindOfClass:NSDictionary.class]) {
+        id open = message.body[@"sidebarOpen"];
+        if ([open isKindOfClass:NSNumber.class]) {
+            self.sidebarOpen = [open boolValue];
+            [self updateTabBarForURL];
+        }
         return;
     }
 

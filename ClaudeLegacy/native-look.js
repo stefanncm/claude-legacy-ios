@@ -1,42 +1,101 @@
 // Native look: restyles claude.ai's mobile web UI to resemble the Claude iOS
-// app (floating glass composer pill, transparent header with round glass
-// buttons) and lets the native tab bar switch pages without a reload.
+// app — floating glass buttons, a one-row glass composer pill, and the app's
+// sidebar (serif title, Pinned/Recents, settings · Search · compose footer) —
+// and lets the native tab bar switch pages without a reload.
 //
-// claude.ai's class names change with every deploy, so elements are found by
-// what they are (the text editor, the sidebar button near the top) and marked
-// with data-cl-* attributes; the stylesheet below only targets those marks.
+// Elements are found through claude.ai's stable hooks (data-testid, ARIA
+// labels, .sb-row) — never its hashed class names, which change every deploy —
+// and marked with data-cl-* attributes; the stylesheet only targets marks.
 // Plain ES2017: this must parse on the oldest WebKit the app supports.
 (function () {
   "use strict";
 
+  // ---- icons (drawn as masks, so they take the text colour) -----------------
+  function svg(body) {
+    return 'url("data:image/svg+xml,' + encodeURIComponent(
+      "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' " +
+      "stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'>" + body + "</svg>") + '")';
+  }
+  function gearPath() {
+    var d = "", teeth = 8;
+    for (var i = 0; i < teeth * 2; i++) {
+      var a0 = (i / (teeth * 2)) * Math.PI * 2, a1 = ((i + 1) / (teeth * 2)) * Math.PI * 2;
+      var r = i % 2 ? 7.2 : 9.3;
+      d += (i ? "L" : "M") + (12 + r * Math.cos(a0)).toFixed(2) + " " + (12 + r * Math.sin(a0)).toFixed(2) +
+        "L" + (12 + r * Math.cos(a1)).toFixed(2) + " " + (12 + r * Math.sin(a1)).toFixed(2);
+    }
+    return d + "Z";
+  }
+  var ICON = {
+    menu: svg("<path d='M5 9h14M5 15h14'/>"),
+    gear: svg("<path d='" + gearPath() + "'/><circle cx='12' cy='12' r='3'/>"),
+    search: svg("<circle cx='10.5' cy='10.5' r='6'/><path d='M15 15l5 5'/>"),
+    compose: svg("<path d='M12 4H7a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-5'/>" +
+      "<path d='M17.5 3.5a2.1 2.1 0 0 1 3 3L13 14l-4 1 1-4z'/>"),
+  };
+
+  function mask(sel, icon, size, margin) {
+    return sel + "{content:'';display:block;width:" + size + "px;height:" + size + "px;margin:" + (margin || "auto") + ";" +
+      "flex:none;background:currentColor;-webkit-mask:" + icon + " center/contain no-repeat;mask:" + icon + " center/contain no-repeat}";
+  }
+
+  var GLASS = "background:var(--cl-glass)!important;" +
+    "-webkit-backdrop-filter:saturate(180%) blur(18px)!important;backdrop-filter:saturate(180%) blur(18px)!important;" +
+    "border:1px solid var(--cl-line)!important;box-shadow:0 4px 14px var(--cl-shadow),inset 0 1px 0 var(--cl-shine)!important;";
+
   var CSS = [
-    // Composer: the rounded box around the message editor.
-    "[data-cl-composer]{border-radius:28px!important;",
-    "background:rgba(44,44,42,.82)!important;",
-    "-webkit-backdrop-filter:saturate(180%) blur(22px)!important;backdrop-filter:saturate(180%) blur(22px)!important;",
-    "border:1px solid rgba(255,255,255,.08)!important;",
-    "box-shadow:0 10px 30px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.06)!important}",
-    "[data-cl-composer] [data-cl-round]{border-radius:999px!important}",
-    // Header: no bar, just floating round buttons.
+    ":root{--cl-glass:rgba(58,58,56,.62);--cl-pill:rgba(44,44,42,.86);--cl-line:rgba(255,255,255,.08);",
+    "--cl-shadow:rgba(0,0,0,.28);--cl-shine:rgba(255,255,255,.07);--cl-dim:#9a9a96;--cl-serif:Georgia,serif}",
+    "@media (prefers-color-scheme: light){:root{--cl-glass:rgba(255,255,255,.78);--cl-pill:rgba(255,255,255,.92);",
+    "--cl-line:rgba(0,0,0,.07);--cl-shadow:rgba(0,0,0,.08);--cl-shine:rgba(255,255,255,.9);--cl-dim:#76756f}}",
+
+    // Round glass buttons (top bar, sidebar footer).
+    "[data-cl-circle]{width:44px!important;min-width:44px!important;height:44px!important;padding:0!important;",
+    "border-radius:22px!important;display:flex!important;align-items:center;justify-content:center;" + GLASS + "}",
+    // Menu button: the app's two-line icon instead of the sidebar glyph.
+    "[data-cl-menu]>*{display:none!important}",
+    mask("[data-cl-menu]::before", ICON.menu, 22),
+    // Page header: no bar behind the floating buttons.
     "[data-cl-header]{background:transparent!important;border-bottom-color:transparent!important;box-shadow:none!important}",
-    "[data-cl-header]::before,[data-cl-header]::after{display:none!important}",
-    "[data-cl-header] [data-cl-round]{min-width:44px!important;height:44px!important;border-radius:22px!important;",
-    "background:rgba(58,58,56,.62)!important;",
-    "-webkit-backdrop-filter:saturate(180%) blur(18px)!important;backdrop-filter:saturate(180%) blur(18px)!important;",
-    "border:1px solid rgba(255,255,255,.08)!important;",
-    "box-shadow:0 4px 14px rgba(0,0,0,.25),inset 0 1px 0 rgba(255,255,255,.07)!important}",
+
+    // Composer: one-row glass pill — [+] [text……] [mic][send]. While typing,
+    // the text gets its own row and the model/project row appears below.
+    "[data-cl-box]{border-radius:26px!important;background:var(--cl-pill)!important;",
+    "-webkit-backdrop-filter:saturate(180%) blur(22px)!important;backdrop-filter:saturate(180%) blur(22px)!important;",
+    "border:1px solid var(--cl-line)!important;box-shadow:0 10px 30px var(--cl-shadow),inset 0 1px 0 var(--cl-shine)!important;",
+    "padding-top:2px!important;padding-bottom:2px!important}",
+    "[data-cl-row]{display:flex!important;flex-wrap:wrap!important;align-items:center!important;column-gap:2px!important;",
+    "min-height:0!important;height:auto!important;grid-template:none!important}",
+    "[data-cl-buttons]{display:contents!important}",
+    "[data-cl-left]{order:0;position:static!important}",
+    "[data-cl-editor]{order:1;flex:1 1 0%!important;min-width:0!important;min-height:0!important;height:auto!important;",
+    "position:static!important;padding-top:0!important;padding-bottom:0!important}",
+    "[data-cl-right]{order:2;margin-left:auto!important;position:static!important}",
+    "form:focus-within [data-cl-editor]{order:-1;flex-basis:100%!important;padding-top:6px!important}",
+    "form:not(:focus-within) [data-cl-options]{display:none!important}",
+
+    // Sidebar, like the app's: serif "Claude" title; no mode switch and no
+    // rows the tab bar already covers; footer = settings · Search · compose.
+    "[data-cl-hide]{display:none!important}",
+    "[data-cl-logo]{width:auto!important;height:auto!important;display:flex!important;align-items:center}",
+    "[data-cl-logo]>*{display:none!important}",
+    "[data-cl-logo]::after{content:'Claude';font-family:var(--cl-serif);font-size:27px;line-height:1;",
+    "letter-spacing:-.01em;color:currentColor}",
+    "[data-cl-footer]{display:flex!important;align-items:center!important;gap:10px!important;",
+    "padding:8px 14px 10px!important;border-top:0!important;background:transparent!important}",
+    "[data-cl-gear]>*{display:none!important}",
+    mask("[data-cl-gear]::before", ICON.gear, 22),
+    "[data-cl-search-pill]{flex:1 1 auto;display:flex;align-items:center;gap:8px;height:44px;padding:0 16px;",
+    "border-radius:22px;font:inherit;font-size:17px;color:var(--cl-dim);text-align:left;cursor:pointer;" + GLASS + "}",
+    mask("[data-cl-search-pill]::before", ICON.search, 20, "0"),
+    "[data-cl-compose]{color:inherit;cursor:pointer}",
+    mask("[data-cl-compose]::before", ICON.compose, 21),
+
     // Toast area: claude.ai hides it with the Popover API. Where WebKit lacks
     // it (iOS < 17) a polyfill shows it with a default black border instead.
     "[data-cl-toasts]{border:0!important;padding:0!important;background:transparent!important;",
     "box-shadow:none!important;outline:none!important;pointer-events:none!important}",
     "[data-cl-toasts]>*{pointer-events:auto}",
-    // Light appearance.
-    "@media (prefers-color-scheme: light){",
-    "[data-cl-composer]{background:rgba(255,255,255,.86)!important;border-color:rgba(0,0,0,.07)!important;",
-    "box-shadow:0 8px 24px rgba(0,0,0,.08),inset 0 1px 0 rgba(255,255,255,.9)!important}",
-    "[data-cl-header] [data-cl-round]{background:rgba(255,255,255,.72)!important;border-color:rgba(0,0,0,.07)!important;",
-    "box-shadow:0 4px 14px rgba(0,0,0,.08)!important}",
-    "}",
   ].join("");
 
   function addStyle() {
@@ -47,120 +106,188 @@
     (document.head || document.documentElement).appendChild(style);
   }
 
-  function px(v) { return parseFloat(v) || 0; }
-
-  function hasBox(el) {
-    var s = getComputedStyle(el);
-    var bg = s.backgroundColor;
-    var painted = bg && bg !== "transparent" && !/rgba\(.*,\s*0\)$/.test(bg);
-    return px(s.borderTopLeftRadius) >= 12 &&
-      (px(s.borderTopWidth) > 0 || s.boxShadow !== "none" || painted);
+  function mark(el, attr) {
+    if (el && !el.hasAttribute(attr)) el.setAttribute(attr, "");
   }
 
   function isIconOnly(button) {
-    return !(button.textContent || "").trim() && !!button.querySelector("svg,img");
+    return !(button.textContent || "").trim() && !!button.querySelector("svg,img,span");
   }
 
-  function markRound(container) {
-    var buttons = container.querySelectorAll("button:not([data-cl-round]):not([data-cl-text])");
-    for (var i = 0; i < buttons.length; i++) {
-      buttons[i].setAttribute(isIconOnly(buttons[i]) ? "data-cl-round" : "data-cl-text", "");
-    }
+  // Child of `ancestor` that contains `node`.
+  function childContaining(ancestor, node) {
+    while (node && node.parentElement !== ancestor) node = node.parentElement;
+    return node;
   }
 
-  // The rounded box around the message editor (ProseMirror or a textarea).
-  function findComposer() {
-    var editor = document.querySelector('[contenteditable="true"].ProseMirror') ||
-      document.querySelector('[contenteditable="true"]') ||
-      document.querySelector("textarea");
-    if (!editor) return null;
-    var el = editor.parentElement;
-    for (var depth = 0; el && el !== document.body && depth < 8; depth++, el = el.parentElement) {
-      if (hasBox(el)) return el;
-    }
+  function commonAncestor(a, b) {
+    for (var el = a; el; el = el.parentElement) if (el.contains(b)) return el;
     return null;
   }
 
-  // The bar holding the sidebar/menu button at the top of the screen.
-  function findHeader() {
-    var buttons = document.querySelectorAll("button[aria-label]");
-    for (var i = 0; i < buttons.length; i++) {
-      var b = buttons[i];
-      if (!/sidebar|menu/i.test(b.getAttribute("aria-label"))) continue;
-      var r = b.getBoundingClientRect();
-      if (r.width === 0 || r.top > 80) continue;
-      var el = b.parentElement;
-      for (var depth = 0; el && el !== document.body && depth < 6; depth++, el = el.parentElement) {
-        var s = getComputedStyle(el);
-        var er = el.getBoundingClientRect();
-        if (el.tagName === "HEADER" ||
-            ((s.position === "sticky" || s.position === "fixed") && er.top <= 1 && er.height < 120)) {
-          return el;
-        }
+  // ---- top bar ---------------------------------------------------------------
+  function styleTopBar() {
+    var trigger = document.querySelector('[data-testid="sidebar-compact-trigger"]');
+    if (trigger) { mark(trigger, "data-cl-circle"); mark(trigger, "data-cl-menu"); }
+
+    var headers = document.querySelectorAll('main header[role="toolbar"]');
+    for (var i = 0; i < headers.length; i++) {
+      mark(headers[i], "data-cl-header");
+      var controls = headers[i].querySelectorAll("button,a[role=button]");
+      for (var j = 0; j < controls.length; j++) {
+        if (isIconOnly(controls[j])) mark(controls[j], "data-cl-circle");
       }
     }
-    return null;
   }
 
-  var composer = null;
-  var header = null;
-  var lastComposerSearch = 0;
-  var lastHeaderSearch = 0;
-  var lastHref = "";
+  // ---- composer --------------------------------------------------------------
+  function styleComposer() {
+    var editor = document.querySelector('[data-testid="chat-input"]');
+    var attach = document.querySelector('[data-testid="chat-input-attach"]');
+    if (!editor || !attach) return;
+    var fieldset = editor.closest("fieldset");
+    if (!fieldset) return;
 
-  // Searching for the composer or header reads styles and measures the page,
-  // which is expensive on older iPhones, and the page changes constantly
-  // while a reply streams in. So: retry a missing element at most every
-  // 1.5 s (header: 3 s), and right away after a page change; once found, only
-  // check that it is still attached.
+    var box = childContaining(fieldset, editor);
+    var row = commonAncestor(editor, attach);
+    if (!box || !row || !box.contains(row)) return;
+    var editorPart = childContaining(row, editor);
+    var buttons = childContaining(row, attach);
+    if (!editorPart || !buttons || editorPart === buttons) return;
+    var left = childContaining(buttons, attach);
+
+    mark(box, "data-cl-box");
+    mark(row, "data-cl-row");
+    mark(editorPart, "data-cl-editor");
+    mark(buttons, "data-cl-buttons");
+    mark(left, "data-cl-left");
+    for (var i = 0; i < buttons.children.length; i++) {
+      if (buttons.children[i] !== left) mark(buttons.children[i], "data-cl-right");
+    }
+
+    var model = document.querySelector('[data-testid="model-selector-dropdown"]');
+    if (model && fieldset.contains(model)) {
+      var options = childContaining(fieldset, model);
+      if (options && options !== box) mark(options, "data-cl-options");
+    }
+  }
+
+  // ---- sidebar ---------------------------------------------------------------
+  function rowFor(sidebar, selector) {
+    var el = sidebar.querySelector(selector);
+    return el ? el.closest(".sb-row") : null;
+  }
+
+  function styleSidebar() {
+    var sidebar = document.querySelector('[data-testid="sidebar"]');
+    if (!sidebar) return null;
+
+    var header = sidebar.querySelector("header");
+    if (header) {
+      mark(header.querySelector("a:not([role])"), "data-cl-logo");
+      mark(header.querySelector('[role="radiogroup"]'), "data-cl-hide");
+      mark(header.querySelector('button[aria-label="Close sidebar"]'), "data-cl-circle");
+    }
+
+    var rows = sidebar.querySelectorAll("button.sb-row");
+    for (var i = 0; i < rows.length; i++) {
+      if ((rows[i].textContent || "").trim() === "Search") mark(rows[i], "data-cl-search-row");
+    }
+    mark(sidebar.querySelector("[data-cl-search-row]"), "data-cl-hide");
+    mark(rowFor(sidebar, 'a[href="/new"]'), "data-cl-hide");
+    mark(rowFor(sidebar, 'a[href="/projects"]'), "data-cl-hide");
+    mark(rowFor(sidebar, 'a[href="/artifacts"]'), "data-cl-hide");
+
+    var footer = sidebar.querySelector("footer");
+    if (footer) {
+      mark(footer, "data-cl-footer");
+      var user = footer.querySelector('[data-testid="user-menu-button"]');
+      if (user) {
+        mark(user, "data-cl-circle");
+        mark(user, "data-cl-gear");
+        if (user.getAttribute("aria-label") !== "Settings and account") user.setAttribute("aria-label", "Settings and account");
+      }
+      mark(footer.querySelector('a[aria-label="Get apps and extensions"]'), "data-cl-hide");
+
+      if (!footer.querySelector("[data-cl-search-pill]")) {
+        var pill = document.createElement("button");
+        pill.type = "button";
+        pill.setAttribute("data-cl-search-pill", "");
+        pill.appendChild(document.createTextNode("Search"));
+        pill.addEventListener("click", function () {
+          var row = document.querySelector('[data-testid="sidebar"] [data-cl-search-row]');
+          if (row) row.click();
+        });
+        var compose = document.createElement("button");
+        compose.type = "button";
+        compose.setAttribute("data-cl-compose", "");
+        compose.setAttribute("data-cl-circle", "");
+        compose.setAttribute("aria-label", "New chat");
+        compose.addEventListener("click", function () {
+          var link = document.querySelector('[data-testid="sidebar"] a[href="/new"]');
+          if (link) link.click();
+          else if (window.__claudeLegacyNavigate) window.__claudeLegacyNavigate("/new");
+        });
+        footer.appendChild(pill);
+        footer.appendChild(compose);
+      }
+    }
+    return sidebar;
+  }
+
+  // The sidebar title uses the same serif as claude.ai's greeting.
+  var serifCopied = false;
+  function copySerif() {
+    if (serifCopied) return;
+    var greeting = document.querySelector('[data-testid="greeting"] [class*="font-voice"]');
+    if (!greeting) return;
+    document.documentElement.style.setProperty("--cl-serif", getComputedStyle(greeting).fontFamily);
+    serifCopied = true;
+  }
+
+  // ---- tell the app when the sidebar opens (it hides the tab bar) ------------
+  var sidebarEl = null;
+  var sidebarOpen = false;
+  function checkSidebar() {
+    var open = false;
+    if (sidebarEl && sidebarEl.isConnected) {
+      var r = sidebarEl.getBoundingClientRect();
+      open = r.width > 0 && r.left > -20 && getComputedStyle(sidebarEl).visibility !== "hidden";
+    }
+    if (open !== sidebarOpen) {
+      sidebarOpen = open;
+      var h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nativeLook;
+      if (h) h.postMessage({ sidebarOpen: open });
+    }
+  }
+  setInterval(checkSidebar, 300);
+
+  // ---- refresh -----------------------------------------------------------------
+  // Only attribute checks and selector lookups here — no layout reads — so it
+  // stays cheap while a reply streams in. At most one refresh per 400 ms.
   function refresh() {
     addStyle();
-    var now = Date.now();
-    if (location.href !== lastHref) {
-      lastHref = location.href;
-      lastComposerSearch = lastHeaderSearch = 0;
-    }
-    if (!composer || !composer.isConnected) {
-      composer = null;
-      if (now - lastComposerSearch > 1500) {
-        lastComposerSearch = now;
-        composer = findComposer();
-        if (composer) composer.setAttribute("data-cl-composer", "");
-      }
-    }
-    if (composer) markRound(composer); // buttons swap as you type (voice ⇄ send)
-
-    if (!header || !header.isConnected) {
-      header = null;
-      if (now - lastHeaderSearch > 3000) {
-        lastHeaderSearch = now;
-        header = findHeader();
-        if (header) { header.setAttribute("data-cl-header", ""); markRound(header); }
-      }
-    }
-
+    styleTopBar();
+    styleComposer();
+    sidebarEl = styleSidebar();
+    copySerif();
     var toasts = document.querySelector('[role="region"][aria-label="Notifications"]');
-    if (toasts && toasts.parentElement && !toasts.parentElement.hasAttribute("data-cl-toasts")) {
-      toasts.parentElement.setAttribute("data-cl-toasts", "");
-    }
+    if (toasts && toasts.parentElement) mark(toasts.parentElement, "data-cl-toasts");
   }
 
-  // At most one refresh per 400 ms, however busy the page is.
   var timer = null;
   function schedule() {
     if (timer) return;
     timer = setTimeout(function () { timer = null; refresh(); }, 400);
   }
-
   new MutationObserver(schedule).observe(document, { childList: true, subtree: true });
   document.addEventListener("DOMContentLoaded", schedule);
   window.addEventListener("popstate", schedule);
 
   // Tab bar navigation without reloading the app (a reload re-transpiles
   // everything and takes long). Prefer claude.ai's own link when it is in the
-  // page (only while the sidebar is open); otherwise change the URL with
-  // pushState and announce it with popstate, which client-side routers
-  // (React Router, TanStack Router) answer by rendering the new page.
+  // page; otherwise change the URL with pushState and announce it with
+  // popstate, which client-side routers answer by rendering the new page.
   window.__claudeLegacyNavigate = function (path) {
     var links = document.querySelectorAll("a[href]");
     for (var i = 0; i < links.length; i++) {
