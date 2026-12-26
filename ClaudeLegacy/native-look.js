@@ -71,8 +71,8 @@
     "[data-cl-editor]{order:1;flex:1 1 0%!important;min-width:0!important;min-height:0!important;height:auto!important;",
     "position:static!important;padding-top:0!important;padding-bottom:0!important}",
     "[data-cl-right]{order:2;margin-left:auto!important;position:static!important}",
-    "form:focus-within [data-cl-editor]{order:-1;flex-basis:100%!important;padding-top:6px!important}",
-    "form:not(:focus-within) [data-cl-options]{display:none!important}",
+    "form[data-cl-expanded] [data-cl-editor]{order:-1;flex-basis:100%!important;padding-top:6px!important}",
+    "form:not([data-cl-expanded]) [data-cl-options]{display:none!important}",
 
     // Sidebar, like the app's: serif "Claude" title; no mode switch and no
     // rows the tab bar already covers; footer = settings · Search · compose.
@@ -171,6 +171,41 @@
       if (options && options !== box) mark(options, "data-cl-options");
     }
   }
+
+  // Expanded (text on its own row, options shown) while typing or while there
+  // is text. Collapsing is delayed: tapping Send first blurs the editor, and
+  // if the pill reflowed at that instant the button would move out from under
+  // the finger and the tap would miss — a second tap would be needed.
+  var collapseTimer = null;
+  function composerForm(node) {
+    var form = node && node.closest ? node.closest("form") : null;
+    return form && form.querySelector("[data-cl-box]") ? form : null;
+  }
+  function editorEmpty(form) {
+    var editor = form.querySelector('[data-testid="chat-input"]');
+    return !editor || !(editor.textContent || "").trim();
+  }
+  function maybeCollapse(form) {
+    if (!form.hasAttribute("data-cl-expanded")) return;
+    var editor = form.querySelector('[data-testid="chat-input"]');
+    var typing = editor && editor.contains(document.activeElement);
+    if (typing || !editorEmpty(form)) return;
+    form.removeAttribute("data-cl-expanded");
+  }
+  document.addEventListener("focusin", function (e) {
+    var form = composerForm(e.target);
+    if (!form) return;
+    clearTimeout(collapseTimer);
+    collapseTimer = null;
+    form.setAttribute("data-cl-expanded", "");
+  }, true);
+  document.addEventListener("focusout", function (e) {
+    var form = composerForm(e.target);
+    if (!form) return;
+    clearTimeout(collapseTimer);
+    collapseTimer = null;
+    collapseTimer = setTimeout(function () { collapseTimer = null; maybeCollapse(form); }, 700);
+  }, true);
 
   // ---- sidebar ---------------------------------------------------------------
   function rowFor(sidebar, selector) {
@@ -275,6 +310,9 @@
     addStyle();
     styleTopBar();
     styleComposer();
+    // After a send the editor empties without a focus change; fold up then.
+    var expanded = document.querySelector("form[data-cl-expanded]");
+    if (expanded && !collapseTimer) maybeCollapse(expanded);
     sidebarEl = styleSidebar();
     copySerif();
     var toasts = document.querySelector('[role="region"][aria-label="Notifications"]');

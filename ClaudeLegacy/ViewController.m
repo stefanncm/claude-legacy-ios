@@ -986,7 +986,14 @@ static NSString *const kTabPaths[] = { @"/new", @"/projects", @"/code", @"/artif
 
 - (void)keyboardWillHide:(NSNotification *)note {
     self.keyboardVisible = NO;
-    [self updateTabBarForURL];
+    // Bring the tab bar back a moment later: tapping Send dismisses the
+    // keyboard first, and resizing the page in that same instant would move
+    // the button away before the tap lands.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!self.keyboardVisible) {
+            [self updateTabBarForURL];
+        }
+    });
 }
 
 #pragma mark - Page outline (temporary, for design work)
