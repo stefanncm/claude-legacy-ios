@@ -134,8 +134,11 @@
   new MutationObserver(schedule).observe(document, { childList: true, subtree: true });
   document.addEventListener("DOMContentLoaded", schedule);
 
-  // Tab bar navigation: follow an existing in-app link when there is one, so
-  // the page changes without reloading (and re-transpiling) the whole app.
+  // Tab bar navigation without reloading the app (a reload re-transpiles
+  // everything and takes long). Prefer claude.ai's own link when it is in the
+  // page (only while the sidebar is open); otherwise change the URL with
+  // pushState and announce it with popstate, which client-side routers
+  // (React Router, TanStack Router) answer by rendering the new page.
   window.__claudeLegacyNavigate = function (path) {
     var links = document.querySelectorAll("a[href]");
     for (var i = 0; i < links.length; i++) {
@@ -145,8 +148,15 @@
         return "link";
       }
     }
-    location.assign(path);
-    return "load";
+    if (location.pathname === path) return "here";
+    try {
+      history.pushState(history.state, "", path);
+      window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+      return "router";
+    } catch (e) {
+      location.assign(path);
+      return "load";
+    }
   };
 
   // TEMPORARY (design work): an outline of the visible layout — element
