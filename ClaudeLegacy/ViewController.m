@@ -641,6 +641,10 @@ static UIImage *CLSymbol(NSArray<NSString *> *names) {
 }
 
 - (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
+    // A freshly loaded page has its sidebar closed, whatever the last one said.
+    self.sidebarOpen = NO;
+    [self updateTabBarForURL];
+
     if ([self isLoadingOverlayVisible] && self.modulesDone == 0) {
         [self.loadingOverlay setStage:@"Loading page" detail:webView.URL.path];
         [self noteActivity];
@@ -672,6 +676,7 @@ static UIImage *CLSymbol(NSArray<NSString *> *names) {
 }
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    self.sidebarOpen = NO;
     [webView.scrollView.refreshControl endRefreshing];
 
     NSDate *now = [NSDate date];

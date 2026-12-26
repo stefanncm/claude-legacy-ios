@@ -261,6 +261,12 @@
     }
   }
   setInterval(checkSidebar, 300);
+  // A new page starts with the sidebar closed; say so, in case the previous
+  // page reloaded (crash recovery, claude.ai's Reload button) while it was open.
+  (function () {
+    var h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nativeLook;
+    if (h) h.postMessage({ sidebarOpen: false });
+  })();
 
   // ---- refresh -----------------------------------------------------------------
   // Only attribute checks and selector lookups here — no layout reads — so it
