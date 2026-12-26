@@ -62,9 +62,9 @@
   }
 
   function markRound(container) {
-    var buttons = container.querySelectorAll("button");
+    var buttons = container.querySelectorAll("button:not([data-cl-round]):not([data-cl-text])");
     for (var i = 0; i < buttons.length; i++) {
-      if (isIconOnly(buttons[i])) buttons[i].setAttribute("data-cl-round", "");
+      buttons[i].setAttribute(isIconOnly(buttons[i]) ? "data-cl-round" : "data-cl-text", "");
     }
   }
 
@@ -104,35 +104,57 @@
 
   var composer = null;
   var header = null;
+  var lastComposerSearch = 0;
+  var lastHeaderSearch = 0;
+  var lastHref = "";
 
+  // Searching for the composer or header reads styles and measures the page,
+  // which is expensive on older iPhones, and the page changes constantly
+  // while a reply streams in. So: retry a missing element at most every
+  // 1.5 s (header: 3 s), and right away after a page change; once found, only
+  // check that it is still attached.
   function refresh() {
     addStyle();
+    var now = Date.now();
+    if (location.href !== lastHref) {
+      lastHref = location.href;
+      lastComposerSearch = lastHeaderSearch = 0;
+    }
     if (!composer || !composer.isConnected) {
-      composer = findComposer();
-      if (composer) { composer.setAttribute("data-cl-composer", ""); markRound(composer); }
-    } else {
-      markRound(composer); // buttons swap as you type (voice ⇄ send)
+      composer = null;
+      if (now - lastComposerSearch > 1500) {
+        lastComposerSearch = now;
+        composer = findComposer();
+        if (composer) composer.setAttribute("data-cl-composer", "");
+      }
     }
+    if (composer) markRound(composer); // buttons swap as you type (voice ⇄ send)
+
     if (!header || !header.isConnected) {
-      header = findHeader();
-      if (header) header.setAttribute("data-cl-header", "");
+      header = null;
+      if (now - lastHeaderSearch > 3000) {
+        lastHeaderSearch = now;
+        header = findHeader();
+        if (header) { header.setAttribute("data-cl-header", ""); markRound(header); }
+      }
     }
-    if (header) markRound(header);
+
     var toasts = document.querySelector('[role="region"][aria-label="Notifications"]');
     if (toasts && toasts.parentElement && !toasts.parentElement.hasAttribute("data-cl-toasts")) {
       toasts.parentElement.setAttribute("data-cl-toasts", "");
     }
   }
 
-  var scheduled = false;
+  // At most one refresh per 400 ms, however busy the page is.
+  var timer = null;
   function schedule() {
-    if (scheduled) return;
-    scheduled = true;
-    requestAnimationFrame(function () { scheduled = false; refresh(); });
+    if (timer) return;
+    timer = setTimeout(function () { timer = null; refresh(); }, 400);
   }
 
   new MutationObserver(schedule).observe(document, { childList: true, subtree: true });
   document.addEventListener("DOMContentLoaded", schedule);
+  window.addEventListener("popstate", schedule);
 
   // Tab bar navigation without reloading the app (a reload re-transpiles
   // everything and takes long). Prefer claude.ai's own link when it is in the
