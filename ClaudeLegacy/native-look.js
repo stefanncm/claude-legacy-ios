@@ -77,15 +77,17 @@
     // Sidebar, like the app's: serif "Claude" title; no mode switch and no
     // rows the tab bar already covers; footer = settings · Search · compose.
     "[data-cl-hide]{display:none!important}",
-    "[data-cl-logo]{width:auto!important;height:auto!important;display:flex!important;align-items:center}",
-    "[data-cl-logo]>*{display:none!important}",
+    "[data-cl-logo]{width:auto!important;height:auto!important;display:flex!important;align-items:center;",
+    "font-size:0!important;background-image:none!important;-webkit-mask-image:none!important;mask-image:none!important}",
+    "[data-cl-logo]>*,[data-cl-logo]::before{display:none!important}",
     "[data-cl-logo]::after{content:'Claude';font-family:var(--cl-serif);font-size:27px;line-height:1;",
     "letter-spacing:-.01em;color:currentColor}",
     "[data-cl-footer]{display:flex!important;align-items:center!important;gap:10px!important;",
     "padding:8px 14px 10px!important;border-top:0!important;background:transparent!important}",
     "[data-cl-gear]>*{display:none!important}",
     mask("[data-cl-gear]::before", ICON.gear, 22),
-    "[data-cl-search-pill]{flex:1 1 auto;display:flex;align-items:center;gap:8px;height:44px;padding:0 16px;",
+    "[data-cl-search-pill]{flex:1 1 0%!important;min-width:0!important;width:auto!important;max-width:none!important;",
+    "display:flex;align-items:center;gap:8px;height:44px;padding:0 16px;",
     "border-radius:22px;font:inherit;font-size:17px;color:var(--cl-dim);text-align:left;cursor:pointer;" + GLASS + "}",
     mask("[data-cl-search-pill]::before", ICON.search, 20, "0"),
     "[data-cl-compose]{color:inherit;cursor:pointer}",
@@ -208,9 +210,16 @@
   }, true);
 
   // ---- sidebar ---------------------------------------------------------------
-  function rowFor(sidebar, selector) {
-    var el = sidebar.querySelector(selector);
-    return el ? el.closest(".sb-row") : null;
+  // Visible text of a row, without keyboard hints and screen-reader text.
+  function labelOf(row) {
+    var walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    var text = "";
+    for (var n = walker.nextNode(); n; n = walker.nextNode()) {
+      var p = n.parentElement;
+      if (p && p.closest("kbd,.sr-only,button:not(.sb-row)")) continue;
+      text += n.nodeValue;
+    }
+    return text.replace(/\s+/g, " ").trim();
   }
 
   function styleSidebar() {
@@ -224,14 +233,16 @@
       mark(header.querySelector('button[aria-label="Close sidebar"]'), "data-cl-circle");
     }
 
-    var rows = sidebar.querySelectorAll("button.sb-row");
+    // The top rows (not chats in Pinned/Recents), matched by their label:
+    // link addresses vary, and the labels carry keyboard hints (kbd).
+    var rows = sidebar.querySelectorAll("nav > .sb-row");
     for (var i = 0; i < rows.length; i++) {
-      if ((rows[i].textContent || "").trim() === "Search") mark(rows[i], "data-cl-search-row");
+      var label = labelOf(rows[i]);
+      if (label === "Search") mark(rows[i], "data-cl-search-row");
+      if (label === "Search" || label === "New" || label === "Projects" || label === "Artifacts") {
+        mark(rows[i], "data-cl-hide");
+      }
     }
-    mark(sidebar.querySelector("[data-cl-search-row]"), "data-cl-hide");
-    mark(rowFor(sidebar, 'a[href="/new"]'), "data-cl-hide");
-    mark(rowFor(sidebar, 'a[href="/projects"]'), "data-cl-hide");
-    mark(rowFor(sidebar, 'a[href="/artifacts"]'), "data-cl-hide");
 
     var footer = sidebar.querySelector("footer");
     if (footer) {
@@ -259,9 +270,11 @@
         compose.setAttribute("data-cl-circle", "");
         compose.setAttribute("aria-label", "New chat");
         compose.addEventListener("click", function () {
-          var link = document.querySelector('[data-testid="sidebar"] a[href="/new"]');
-          if (link) link.click();
-          else if (window.__claudeLegacyNavigate) window.__claudeLegacyNavigate("/new");
+          var rows = document.querySelectorAll('[data-testid="sidebar"] nav > .sb-row');
+          for (var i = 0; i < rows.length; i++) {
+            if (labelOf(rows[i]) === "New") { (rows[i].matches("a") ? rows[i] : rows[i].querySelector("a") || rows[i]).click(); return; }
+          }
+          if (window.__claudeLegacyNavigate) window.__claudeLegacyNavigate("/new");
         });
         footer.appendChild(pill);
         footer.appendChild(compose);
