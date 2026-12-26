@@ -40,7 +40,110 @@ static const NSTimeInterval kLoadingTimeout = 60.0;
 /// (the page is crashing as fast as it comes back) is shown to the user.
 static const NSTimeInterval kRepeatedTerminationWindow = 120.0;
 
-@interface ViewController () <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate>
+#pragma mark - Native tab bar
+
+/// The Claude app's bottom bar: Chats, Projects, Code and Artifacts, with the
+/// selected tab sitting in a soft rounded pill.
+@interface CLTabBar : UIView
+@property (nonatomic, copy) void (^onSelect)(NSInteger index);
+@property (nonatomic, assign) NSInteger selectedIndex;
+@end
+
+@implementation CLTabBar {
+    NSArray<UIButton *> *_buttons;
+    UIView *_pill;
+}
+
+static UIImage *CLSymbol(NSArray<NSString *> *names) {
+    UIImageSymbolConfiguration *config =
+        [UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightMedium];
+    for (NSString *name in names) {
+        UIImage *image = [UIImage systemImageNamed:name withConfiguration:config];
+        if (image) {
+            return image;
+        }
+    }
+    return nil;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        _selectedIndex = 0;
+        _pill = [[UIView alloc] init];
+        _pill.layer.cornerRadius = 20;
+        _pill.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+            return tc.userInterfaceStyle == UIUserInterfaceStyleDark
+                ? [UIColor colorWithWhite:1 alpha:0.12] : [UIColor colorWithWhite:0 alpha:0.07];
+        }];
+        [self addSubview:_pill];
+
+        NSArray<NSArray<NSString *> *> *icons = @[
+            @[@"bubble.left.and.bubble.right.fill", @"bubble.left.fill"],            // Chats
+            @[@"square.stack.fill", @"square.stack"],                                 // Projects
+            @[@"chevron.left.forwardslash.chevron.right", @"chevron.left.slash.chevron.right"], // Code
+            @[@"square.on.square", @"doc.on.doc"],                                    // Artifacts
+        ];
+        NSArray<NSString *> *labels = @[@"Chats", @"Projects", @"Code", @"Artifacts"];
+        NSMutableArray *buttons = [NSMutableArray array];
+        for (NSUInteger i = 0; i < icons.count; i++) {
+            UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+            [b setImage:CLSymbol(icons[i]) forState:UIControlStateNormal];
+            b.accessibilityLabel = labels[i];
+            b.tag = (NSInteger)i;
+            [b addTarget:self action:@selector(tapped:) forControlEvents:UIControlEventTouchUpInside];
+            [self addSubview:b];
+            [buttons addObject:b];
+        }
+        _buttons = buttons;
+        [self updateColors];
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    // Buttons spread over the bar's top 50pt; the rest is the home indicator area.
+    CGFloat inset = 28, height = 50;
+    CGFloat slot = (self.bounds.size.width - inset * 2) / _buttons.count;
+    for (UIButton *b in _buttons) {
+        b.frame = CGRectMake(inset + slot * b.tag, 0, slot, height);
+    }
+    [self placePill];
+}
+
+- (void)placePill {
+    UIButton *b = _buttons[(NSUInteger)_selectedIndex];
+    _pill.frame = CGRectMake(CGRectGetMidX(b.frame) - 28, CGRectGetMidY(b.frame) - 20, 56, 40);
+}
+
+- (void)updateColors {
+    for (UIButton *b in _buttons) {
+        b.tintColor = b.tag == _selectedIndex ? UIColor.labelColor : UIColor.secondaryLabelColor;
+    }
+}
+
+- (void)setSelectedIndex:(NSInteger)selectedIndex {
+    if (selectedIndex == _selectedIndex) {
+        return;
+    }
+    _selectedIndex = selectedIndex;
+    [self updateColors];
+    [UIView animateWithDuration:0.25 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0
+                        options:UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{ [self placePill]; } completion:nil];
+}
+
+- (void)tapped:(UIButton *)sender {
+    UISelectionFeedbackGenerator *haptic = [[UISelectionFeedbackGenerator alloc] init];
+    [haptic selectionChanged];
+    if (self.onSelect) {
+        self.onSelect(sender.tag);
+    }
+}
+
+@end
+
+@interface ViewController () <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate, UIGestureRecognizerDelegate>
 
 @property (nonatomic) IBOutlet WKWebView *webView;
 
@@ -59,6 +162,10 @@ static const NSTimeInterval kRepeatedTerminationWindow = 120.0;
 @property (nonatomic, copy, nullable) NSString *siteBuild;
 @property (nonatomic, assign) BOOL showingFailure;
 @property (nonatomic, strong, nullable) NSDate *lastTerminationAt;
+@property (nonatomic, strong) CLTabBar *tabBar;
+@property (nonatomic, strong) NSLayoutConstraint *webViewAboveTabBar;
+@property (nonatomic, strong) NSLayoutConstraint *webViewAboveSafeArea;
+@property (nonatomic, assign) BOOL keyboardVisible;
 
 @end
 
@@ -144,6 +251,16 @@ static const NSTimeInterval kRepeatedTerminationWindow = 120.0;
     [self.webView.configuration.userContentController addScriptMessageHandler:self name:@"download"];
 
     [self.webView addObserver:self forKeyPath:@"estimatedProgress" options:0 context:NULL];
+    [self.webView addObserver:self forKeyPath:@"URL" options:0 context:NULL];
+    [self setUpTabBar];
+
+    // TEMPORARY (design work): three-finger tap copies the page's layout outline.
+    UITapGestureRecognizer *outline = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                              action:@selector(copyPageOutline)];
+    outline.numberOfTouchesRequired = 3;
+    outline.cancelsTouchesInView = NO;
+    outline.delegate = self;
+    [self.webView addGestureRecognizer:outline];
 
     //[self showLoadingOverlay];
 
@@ -157,6 +274,8 @@ static const NSTimeInterval kRepeatedTerminationWindow = 120.0;
 - (void)dealloc {
     [_settleTimer invalidate];
     [_webView removeObserver:self forKeyPath:@"estimatedProgress"];
+    [_webView removeObserver:self forKeyPath:@"URL"];
+    [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
 - (void)startLoading {
@@ -187,6 +306,7 @@ static const NSTimeInterval kRepeatedTerminationWindow = 120.0;
     [self injectScriptNamed:@"legacy-transpiler"];
     [self injectScriptNamed:@"patch"];
     [self injectScriptNamed:@"download-bridge"];
+    [self injectScriptNamed:@"native-look"];
     if ([self isSafeLayoutEnabled]) {
         [self injectScriptNamed:@"safe-layout"];
     }
@@ -481,6 +601,11 @@ static const NSTimeInterval kRepeatedTerminationWindow = 120.0;
                      ofObject:(id)object
                        change:(NSDictionary *)change
                       context:(void *)context {
+    if ([keyPath isEqualToString:@"URL"]) {
+        // Also fires for in-app (pushState) navigation, so the tab stays in sync.
+        [self updateTabBarForURL];
+        return;
+    }
     if (![keyPath isEqualToString:@"estimatedProgress"]) {
         return;
     }
@@ -744,6 +869,133 @@ completionHandler:(void (^)(NSURL *))completionHandler API_AVAILABLE(ios(14.5)) 
         [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
         [[self topPresenter] presentViewController:alert animated:YES completion:nil];
     });
+}
+
+#pragma mark - Tab bar
+
+/// Phones only: on iPad claude.ai shows its desktop layout with a sidebar.
+- (void)setUpTabBar {
+    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) {
+        return;
+    }
+    CLTabBar *bar = [[CLTabBar alloc] init];
+    bar.translatesAutoresizingMaskIntoConstraints = NO;
+    bar.backgroundColor = self.view.backgroundColor;
+    bar.hidden = YES; // shown once a signed-in page is up
+    __weak typeof(self) weakSelf = self;
+    bar.onSelect = ^(NSInteger index) { [weakSelf selectTab:index]; };
+    [self.view addSubview:bar];
+    self.tabBar = bar;
+
+    // The storyboard pins the web view to the safe area bottom; end it at the
+    // tab bar instead, and fall back to the safe area when the bar is hidden.
+    for (NSLayoutConstraint *c in self.view.constraints) {
+        if ((c.firstItem == self.webView && c.firstAttribute == NSLayoutAttributeBottom) ||
+            (c.secondItem == self.webView && c.secondAttribute == NSLayoutAttributeBottom)) {
+            c.active = NO;
+        }
+    }
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    self.webViewAboveTabBar = [self.webView.bottomAnchor constraintEqualToAnchor:bar.topAnchor];
+    self.webViewAboveSafeArea = [self.webView.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor];
+    [NSLayoutConstraint activateConstraints:@[
+        [bar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [bar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [bar.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [bar.topAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-50],
+        self.webViewAboveSafeArea,
+    ]];
+
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardWillShow:)
+                                               name:UIKeyboardWillShowNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardWillHide:)
+                                               name:UIKeyboardWillHideNotification object:nil];
+}
+
+static NSString *const kTabPaths[] = { @"/new", @"/projects", @"/code", @"/artifacts" };
+
+- (NSInteger)tabIndexForPath:(NSString *)path {
+    if ([path hasPrefix:@"/project"]) return 1;
+    if ([path hasPrefix:@"/code"]) return 2;
+    if ([path hasPrefix:@"/artifacts"]) return 3;
+    return 0;
+}
+
+/// Sign-in and onboarding pages get no tab bar.
+- (BOOL)isAppPath:(NSString *)path {
+    for (NSString *prefix in @[@"/login", @"/logout", @"/magic-link", @"/onboarding", @"/sso", @"/invite"]) {
+        if ([path hasPrefix:prefix]) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+- (void)updateTabBarForURL {
+    if (!self.tabBar) {
+        return;
+    }
+    NSURL *url = self.webView.URL;
+    NSString *path = url.path.length ? url.path : @"/";
+    BOOL show = [self isClaudeURL:url] && [self isAppPath:path] && !self.keyboardVisible;
+    self.tabBar.selectedIndex = [self tabIndexForPath:path];
+    [self setTabBarShown:show];
+}
+
+- (void)setTabBarShown:(BOOL)show {
+    if (self.tabBar.hidden == !show) {
+        return;
+    }
+    self.tabBar.hidden = !show;
+    self.webViewAboveSafeArea.active = !show;
+    self.webViewAboveTabBar.active = show;
+}
+
+- (void)selectTab:(NSInteger)index {
+    NSString *js = [NSString stringWithFormat:
+                    @"window.__claudeLegacyNavigate ? window.__claudeLegacyNavigate(%@) : location.assign(%@)",
+                    [self jsStringLiteral:kTabPaths[index]], [self jsStringLiteral:kTabPaths[index]]];
+    [self.webView evaluateJavaScript:js completionHandler:nil];
+    self.tabBar.selectedIndex = index;
+}
+
+- (void)keyboardWillShow:(NSNotification *)note {
+    self.keyboardVisible = YES;
+    [self setTabBarShown:NO];
+}
+
+- (void)keyboardWillHide:(NSNotification *)note {
+    self.keyboardVisible = NO;
+    [self updateTabBarForURL];
+}
+
+#pragma mark - Page outline (temporary, for design work)
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES;
+}
+
+- (void)copyPageOutline {
+    if ([self topPresenter] != self) {
+        return;
+    }
+    [self.webView evaluateJavaScript:@"window.__claudeLegacyOutline ? window.__claudeLegacyOutline() : ''"
+                   completionHandler:^(id result, NSError *error) {
+        NSString *outline = [result isKindOfClass:NSString.class] ? result : @"";
+        NSString *message;
+        if (outline.length) {
+            UIPasteboard.generalPasteboard.string = outline;
+            message = @"The layout of this screen was copied. Paste it in your chat with Claude.";
+        } else {
+            message = error.localizedDescription ?: @"Nothing to copy yet.";
+        }
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Page structure"
+                                                                       message:message
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+    }];
 }
 
 #pragma mark - WKUIDelegate
