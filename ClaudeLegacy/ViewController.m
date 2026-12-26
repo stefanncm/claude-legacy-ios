@@ -180,6 +180,12 @@ static UIImage *CLSymbol(NSArray<NSString *> *names) {
 @property (nonatomic, strong) NSLayoutConstraint *webViewAboveSafeArea;
 @property (nonatomic, assign) BOOL keyboardVisible;
 @property (nonatomic, assign) BOOL sidebarOpen;
+/// TEMPORARY (speed checks): native module evaluation since the last page change.
+@property (nonatomic, assign) NSUInteger perfEvalCount;
+@property (nonatomic, assign) double perfEvalTotal;
+@property (nonatomic, assign) double perfEvalMax;
+@property (nonatomic, assign) double perfBytes;
+@property (nonatomic, copy) NSString *perfPath;
 
 @end
 
@@ -619,6 +625,12 @@ static UIImage *CLSymbol(NSArray<NSString *> *names) {
     if ([keyPath isEqualToString:@"URL"]) {
         // Also fires for in-app (pushState) navigation, so the tab stays in sync.
         [self updateTabBarForURL];
+        NSString *path = self.webView.URL.path ?: @"";
+        if (![path isEqualToString:self.perfPath ?: @""]) {
+            self.perfPath = path;
+            self.perfEvalCount = 0;
+            self.perfEvalTotal = self.perfEvalMax = self.perfBytes = 0;
+        }
         return;
     }
     if (![keyPath isEqualToString:@"estimatedProgress"]) {
@@ -1007,9 +1019,13 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other 
     if ([self topPresenter] != self) {
         return;
     }
-    [self.webView evaluateJavaScript:@"window.__claudeLegacyOutline ? window.__claudeLegacyOutline() : ''"
+    NSString *appPerf = [NSString stringWithFormat:@"App: ran %lu modules (%.1f MB) since opening this page, %.1f s in total, slowest %.0f ms. Build %@.",
+                         (unsigned long)self.perfEvalCount, self.perfBytes / 1048576.0, self.perfEvalTotal / 1000,
+                         self.perfEvalMax, NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"]];
+    [self.webView evaluateJavaScript:@"(window.__claudeLegacyPerf ? window.__claudeLegacyPerf() + '\\n' : '') + (window.__claudeLegacyOutline ? window.__claudeLegacyOutline() : '')"
                    completionHandler:^(id result, NSError *error) {
-        NSString *outline = [result isKindOfClass:NSString.class] ? result : @"";
+        NSString *outline = [result isKindOfClass:NSString.class]
+            ? [NSString stringWithFormat:@"%@\n%@", appPerf, result] : @"";
         NSString *message;
         if (outline.length) {
             UIPasteboard.generalPasteboard.string = outline;
@@ -1119,9 +1135,15 @@ initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))completi
     }
 
     NSString *wrapped = [NSString stringWithFormat:@"%@\n;'ok'", code];
+    CFAbsoluteTime evalStart = CFAbsoluteTimeGetCurrent();
+    self.perfBytes += code.length;
 
     __weak typeof(self) weakSelf = self;
     [self.webView evaluateJavaScript:wrapped completionHandler:^(id res, NSError *err) {
+        double ms = (CFAbsoluteTimeGetCurrent() - evalStart) * 1000;
+        weakSelf.perfEvalCount += 1;
+        weakSelf.perfEvalTotal += ms;
+        weakSelf.perfEvalMax = MAX(weakSelf.perfEvalMax, ms);
         if (err) {
             // Log the file, not the code: modules can be megabytes of source.
             NSLog(@"[evaluateJavaScript]: fail %@", file ?: @"module");

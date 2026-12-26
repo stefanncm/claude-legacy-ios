@@ -352,6 +352,47 @@
     }
   };
 
+  // ---- module loading: quieter, and measured --------------------------------
+  // The transpiler logs every import and every module's exports to the
+  // console — thousands of calls per page, each kept by WebKit's console. Only
+  // useful when debugging the transpiler, so they are dropped here (counted
+  // instead). Everything else claude.ai logs passes through untouched.
+  var perf = { navAt: Date.now(), path: location.pathname, seen: Object.create(null),
+               newModules: 0, hits: 0, misses: 0, lastModuleAt: 0, silenced: 0 };
+  function resetPerf() {
+    perf.navAt = Date.now(); perf.path = location.pathname;
+    perf.newModules = perf.hits = perf.misses = 0; perf.lastModuleAt = 0;
+  }
+  var nativeLog = console.log, nativeWarn = console.warn;
+  console.log = function (first, src) {
+    if (first === "[importModule]") {
+      perf.silenced++;
+      if (src && !perf.seen[src]) { perf.seen[src] = 1; perf.newModules++; perf.lastModuleAt = Date.now(); }
+      return;
+    }
+    if (first === "[cache hit]") { perf.hits++; perf.silenced++; return; }
+    if (typeof first === "string" && first.indexOf("[exportModule]") === 0) { perf.silenced++; return; }
+    return nativeLog.apply(console, arguments);
+  };
+  console.warn = function (first) {
+    if (first === "[cache miss]") { perf.misses++; perf.silenced++; return; }
+    return nativeWarn.apply(console, arguments);
+  };
+  var nativePush = history.pushState;
+  history.pushState = function () {
+    var r = nativePush.apply(this, arguments);
+    if (location.pathname !== perf.path) resetPerf();
+    return r;
+  };
+  window.addEventListener("popstate", function () { if (location.pathname !== perf.path) resetPerf(); });
+
+  // TEMPORARY (design work and speed checks).
+  window.__claudeLegacyPerf = function () {
+    var last = perf.lastModuleAt ? ((perf.lastModuleAt - perf.navAt) / 1000).toFixed(1) + " s" : "-";
+    return "Page " + perf.path + ": " + perf.newModules + " new modules (" + perf.hits + " from cache, " +
+      perf.misses + " translated now), last one " + last + " after opening. Log calls dropped: " + perf.silenced + ".";
+  };
+
   // TEMPORARY (design work): an outline of the visible layout — element
   // types, test ids, labels, classes and sizes, no message text — copied by a
   // three-finger tap so the restyle can match claude.ai's real structure.
