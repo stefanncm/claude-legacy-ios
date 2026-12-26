@@ -77,17 +77,29 @@ static UIImage *CLSymbol(NSArray<NSString *> *names) {
         }];
         [self addSubview:_pill];
 
+        // Outline icons, filled when selected — like the Claude app.
         NSArray<NSArray<NSString *> *> *icons = @[
-            @[@"bubble.left.and.bubble.right.fill", @"bubble.left.fill"],            // Chats
-            @[@"square.stack.fill", @"square.stack"],                                 // Projects
+            @[@"bubble.left.and.bubble.right", @"bubble.left"],                       // Chats
+            @[@"square.stack", @"tray"],                                              // Projects
             @[@"chevron.left.forwardslash.chevron.right", @"chevron.left.slash.chevron.right"], // Code
             @[@"square.on.square", @"doc.on.doc"],                                    // Artifacts
+        ];
+        NSArray<NSArray<NSString *> *> *selectedIcons = @[
+            @[@"bubble.left.and.bubble.right.fill", @"bubble.left.fill"],
+            @[@"square.stack.fill", @"tray.fill"],
+            @[@"chevron.left.forwardslash.chevron.right", @"chevron.left.slash.chevron.right"],
+            @[@"square.fill.on.square.fill", @"doc.on.doc.fill"],
         ];
         NSArray<NSString *> *labels = @[@"Chats", @"Projects", @"Code", @"Artifacts"];
         NSMutableArray *buttons = [NSMutableArray array];
         for (NSUInteger i = 0; i < icons.count; i++) {
-            UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+            // Custom, not System: a selected System button draws its own
+            // highlight box, which would fight with the pill.
+            UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+            b.adjustsImageWhenHighlighted = NO;
             [b setImage:CLSymbol(icons[i]) forState:UIControlStateNormal];
+            [b setImage:CLSymbol(selectedIcons[i]) forState:UIControlStateSelected];
+            [b setImage:CLSymbol(selectedIcons[i]) forState:UIControlStateSelected | UIControlStateHighlighted];
             b.accessibilityLabel = labels[i];
             b.tag = (NSInteger)i;
             [b addTarget:self action:@selector(tapped:) forControlEvents:UIControlEventTouchUpInside];
@@ -118,7 +130,8 @@ static UIImage *CLSymbol(NSArray<NSString *> *names) {
 
 - (void)updateColors {
     for (UIButton *b in _buttons) {
-        b.tintColor = b.tag == _selectedIndex ? UIColor.labelColor : UIColor.secondaryLabelColor;
+        b.selected = b.tag == _selectedIndex;
+        b.tintColor = b.selected ? UIColor.labelColor : UIColor.secondaryLabelColor;
     }
 }
 

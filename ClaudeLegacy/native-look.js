@@ -25,6 +25,11 @@
     "-webkit-backdrop-filter:saturate(180%) blur(18px)!important;backdrop-filter:saturate(180%) blur(18px)!important;",
     "border:1px solid rgba(255,255,255,.08)!important;",
     "box-shadow:0 4px 14px rgba(0,0,0,.25),inset 0 1px 0 rgba(255,255,255,.07)!important}",
+    // Toast area: claude.ai hides it with the Popover API. Where WebKit lacks
+    // it (iOS < 17) a polyfill shows it with a default black border instead.
+    "[data-cl-toasts]{border:0!important;padding:0!important;background:transparent!important;",
+    "box-shadow:none!important;outline:none!important;pointer-events:none!important}",
+    "[data-cl-toasts]>*{pointer-events:auto}",
     // Light appearance.
     "@media (prefers-color-scheme: light){",
     "[data-cl-composer]{background:rgba(255,255,255,.86)!important;border-color:rgba(0,0,0,.07)!important;",
@@ -113,6 +118,10 @@
       if (header) header.setAttribute("data-cl-header", "");
     }
     if (header) markRound(header);
+    var toasts = document.querySelector('[role="region"][aria-label="Notifications"]');
+    if (toasts && toasts.parentElement && !toasts.parentElement.hasAttribute("data-cl-toasts")) {
+      toasts.parentElement.setAttribute("data-cl-toasts", "");
+    }
   }
 
   var scheduled = false;
@@ -167,16 +176,21 @@
       return out + " @" + Math.round(r.left) + "," + Math.round(r.top) + " " + Math.round(r.width) + "x" + Math.round(r.height);
     }
     function walk(el, depth) {
-      if (lines.length > 1800 || depth > 28 || SKIP[el.tagName.toUpperCase()]) return;
+      if (lines.length > 2500 || depth > 40 || SKIP[el.tagName.toUpperCase()]) return;
+      var s = getComputedStyle(el);
+      if (s.display === "none") return;
       var r = el.getBoundingClientRect();
       if (r.width === 0 && r.height === 0 && el.children.length === 0) return;
-      lines.push(new Array(depth + 1).join(" ") + describe(el));
+      var line = new Array(depth + 1).join(" ") + describe(el);
+      if (s.visibility === "hidden") line += " (hidden)";
+      if (parseFloat(s.opacity) === 0) line += " (opacity 0)";
+      lines.push(line);
       if (el.tagName === "svg" || el.tagName === "SVG") return;
       var kids = el.children;
       for (var i = 0; i < kids.length; i++) {
-        if (i === 6 && kids.length > 10) {
-          lines.push(new Array(depth + 2).join(" ") + "… " + (kids.length - 7) + " more");
-          i = kids.length - 1;
+        if (i === 12 && kids.length > 40) { // long lists (chat history): keep both ends
+          lines.push(new Array(depth + 2).join(" ") + "… " + (kids.length - 18) + " more");
+          i = kids.length - 6;
         }
         walk(kids[i], depth + 1);
       }
